@@ -14,6 +14,7 @@
 #include <pl/ModMenu.hpp>
 #include <pl/ModMenuConfig.hpp>
 
+#include <nlohmann/json.hpp>
 #include <sys/system_properties.h>
 
 #include <algorithm>
@@ -66,6 +67,7 @@ public:
     structuresDir_ = appStorageDir() / "BE-Matica" / "structures";
     std::error_code ec;
     fs::create_directories(structuresDir_, ec);
+    loadLauncherConfig(ctx.configDir() / "config.json");
 
     bool ok = mm::ModuleBuilder(kModule, "BE-Matica")
                   .description("Load a structure and see the blocks it needs.")
@@ -216,8 +218,8 @@ private:
       if (value == loadedName_) return;
       loadLocked(std::string(value));
     } else if (key == "refresh") {
-      scanLocked();
-      status_ = files_.empty() ? "No structures yet" : std::to_string(files_.size()) + " structures found";
+      if (scanLocked())
+        status_ = files_.empty() ? "No structures yet" : std::to_string(files_.size()) + " structures found";
     } else if (key == "mcstyle") {
       mcStyleOn_ = value == "true" || value == "1";
       skin::setEnabled(mcStyleOn_);
@@ -517,9 +519,33 @@ private:
     }
   }
 
-  void scanLocked() {
+  // Options set in the launcher's mod settings before the game starts.
+  void loadLauncherConfig(const fs::path &file) {
+    std::ifstream in(file);
+    const auto json = nlohmann::json::parse(in, nullptr, false);
+    if (json.is_object() && json.value("structure_folder", nlohmann::json()).is_string())
+      folderDir_ = json["structure_folder"].get<std::string>();
+    ctx_->logger().info("BE-Matica: structure folder from launcher settings: '{}'", folderDir_.string());
+  }
+
+  // False when the structure folder could not be read (status_ then says so).
+  bool scanLocked() {
     files_.clear();
-    for (const auto &p : findStructures({structuresDir_})) files_.push_back(p.filename().string());
+    std::vector<fs::path> dirs{structuresDir_}, unreadable;
+    if (!folderDir_.empty()) dirs.push_back(folderDir_);
+    for (const auto &p : findStructures(dirs, &unreadable)) files_.push_back(p.filename().string());
+    if (unreadable.empty()) return true;
+    status_ = "Can't read " + folderDir_.string() + ": check the path, and give LeviLauncher All files access";
+    ctx_->logger().warn("BE-Matica: {}", status_);
+    return false;
+  }
+
+  // The imported copy wins over a file of the same name in the structure folder, as in the list.
+  fs::path structurePathLocked(const std::string &name) const {
+    const auto file = fs::path(name).filename();
+    std::error_code ec;
+    if (folderDir_.empty() || fs::exists(structuresDir_ / file, ec)) return structuresDir_ / file;
+    return folderDir_ / file;
   }
 
   // `view` and `origin` restore a saved placement; without them the structure appears at the player, or at the
@@ -527,7 +553,7 @@ private:
   void loadLocked(const std::string &name, const View *view = nullptr, const std::array<int, 3> *origin = nullptr) {
     Structure s;
     std::string error;
-    if (!loadStructureFile(structuresDir_ / fs::path(name).filename(), s, error)) {
+    if (!loadStructureFile(structurePathLocked(name), s, error)) {
       status_ = "Failed to load " + name + ": " + error;
       ctx_->logger().warn("BE-Matica: {}", status_);
       return;
@@ -727,7 +753,9 @@ private:
       if (!loadedName_.empty()) addPlacementNodes(schema);
     }
     schema.node(N{.id = "refresh", .key = "refresh", .category = "main", .title = "Refresh list",
-                  .description = "Rescan " + structuresDir_.string().substr(8), .type = T::Button});
+                  .description = "Rescan " + structuresDir_.string().substr(8) +
+                                 (folderDir_.empty() ? "" : " and " + folderDir_.string()),
+                  .type = T::Button});
     if (!status_.empty())
       schema.node(N{.id = "status", .category = "main", .title = status_, .type = T::Info});
 
@@ -873,6 +901,7 @@ private:
   std::string savedName_;
   View savedView_;
   fs::path structuresDir_;
+  fs::path folderDir_;  // the launcher setting "Structure folder"; empty for none
   // Recursive: the launcher may call back into onSetting while a settings page is being set.
   std::recursive_mutex mu_;
   bool publishing_ = false;

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BE-Matica",
+  "description": "Options read when the game starts.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "title": "Version",
+      "type": "integer",
+      "readOnly": true,
+      "default": 1
+    },
+    "structure_folder": {
+      "title": "Structure folder",
+      "description": "Also list the .mcstructure and .litematic files in this folder, e.g. /sdcard/Download/structures. Leave empty for none. Folders outside the launcher's own need All files access for LeviLauncher.",
+      "type": "string",
+      "default": ""
+    }
+  },
+  "required": [
+    "version",
+    "structure_folder"
+  ],
+  "additionalProperties": false
+}

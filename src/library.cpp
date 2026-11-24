@@ -1,5 +1,6 @@
 #include "library.hpp"
 #include "itemmap.hpp"
+#include "litematic.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -9,13 +10,17 @@ namespace bematica {
 
 namespace fs = std::filesystem;
 
-std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs) {
+std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs, std::vector<fs::path> *unreadable) {
   std::vector<fs::path> files;
   for (const auto &dir : dirs) {
     std::error_code ec;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    fs::directory_iterator it(dir, ec);
+    if (ec && unreadable) unreadable->push_back(dir);
+    for (fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
       const auto &p = it->path();
-      if (it->is_regular_file(ec) && p.extension() == ".mcstructure") files.push_back(p);
+      const bool known = p.extension() == ".mcstructure" || p.extension() == ".litematic";
+      const bool taken = std::any_of(files.begin(), files.end(), [&](const fs::path &f) { return f.filename() == p.filename(); });
+      if (known && !taken && it->is_regular_file(ec)) files.push_back(p);
     }
   }
   std::sort(files.begin(), files.end(), [](const fs::path &a, const fs::path &b) { return a.filename() < b.filename(); });
@@ -41,7 +46,9 @@ bool loadStructureFile(const fs::path &file, Structure &out, std::string &error)
     error = "cannot read file";
     return false;
   }
-  return loadMcstructure(data, out, error);
+  if (file.extension() != ".litematic") return loadMcstructure(data, out, error);
+  LitematicInfo info;
+  return loadLitematic(data, out, info, error);
 }
 
 std::vector<Material> countMaterials(const Structure &s) {

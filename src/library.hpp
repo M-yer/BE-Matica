@@ -9,9 +9,12 @@
 
 namespace bematica {
 
-// All .mcstructure files directly inside the given folders, sorted by file name.
-std::vector<std::filesystem::path> findStructures(const std::vector<std::filesystem::path> &dirs);
+// All .mcstructure and .litematic files directly inside the given folders, sorted by file name. A name found in an
+// earlier folder hides the same name in later ones. `unreadable` gets the folders that could not be listed.
+std::vector<std::filesystem::path> findStructures(const std::vector<std::filesystem::path> &dirs,
+                                                  std::vector<std::filesystem::path> *unreadable = nullptr);
 
+// Reads a .mcstructure, or converts a .litematic in memory.
 bool loadStructureFile(const std::filesystem::path &file, Structure &out, std::string &error);
 
 struct Material {

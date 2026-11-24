@@ -24,4 +24,9 @@ out.parent.mkdir(parents=True, exist_ok=True)
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(manifest_path, "manifest.json")
     z.write(lib, lib.name)
+    # The launcher shows config.schema.json as the mod's settings before the game starts (same layout as LHolo).
+    config = manifest_path.parent / "config"
+    for name in ("config.json", "config.schema.json"):
+        json.loads((config / name).read_text())
+        z.write(config / name, "config/" + name)
 print(f"Packed {out} ({out.stat().st_size} bytes)")
