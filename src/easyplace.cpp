@@ -913,10 +913,10 @@ int runOrient(void *serverPlayer, OrientJob &j) {
 }
 
 void runOrientJobs(void *serverPlayer) {
-  static thread_local bool isServerPlayer = false;
-  if (!isServerPlayer) {
+  static thread_local bool onServerThread = false;
+  if (!onServerThread) {
     if (!isServerPlayer(serverPlayer)) return;
-    isServerPlayer = true;
+    onServerThread = true;
   }
   std::lock_guard lock(gOrientMu);
   for (size_t i = 0; i < gOrient.size();) {
