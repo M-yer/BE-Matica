@@ -47,4 +47,4 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first,
 
 ## License
 
-[MIT](LICENSE). Not affiliated with Mojang, Microsoft, LiteLDev or the Litematica authors.
+[GPL-3.0](LICENSE): you may use, change and share BE-Matica, but any mod or build that includes its code must also be released under GPL-3.0 with full source and credit. Releases up to v0.1.3-beta.4 were MIT. Not affiliated with Mojang, Microsoft, LiteLDev or the Litematica authors.
