@@ -173,3 +173,10 @@ Limitations: entities, container contents, waterlogging (layer 1; flowing/source
 5. 400x? box over the cap: error text. Big (~1M) capture: no frame stall.
 6. Panel Blocks tab: Missing counts drop as you place; Hide done hides finished; Whole build vs Shown layers with layer view single; Have shows inventory counts (shows "Have ?" if LocalPlayer was not found: then the player lookup needs fixing), verify stack counts correct (count offset 0x22 unverified).
 7. Toggle Show hologram off: capture still works, box hidden.
+
+## 2026-12-11: Panel style setting (Ore UI / Minecraft / Flat), commit 44d736e
+- Settings "Panel style" (Choice `panelstyle`, default Ore UI) replaces the "Minecraft-style panel" toggle. settings.txt key `panelstyle=` (0 flat, 1 minecraft, 2 oreui); old `mcstyle=` still read once.
+- Ore UI look: textures generated in src/skin.cpp (`oreTexture`): panel #313233/#1E1E1F edge, buttons #5A5B5C with #48494A 2px bottom shade, active green #639D52, wells #1B1B1C; no text shadow. materials_panel.cpp uses dark ink only on the light Minecraft panel; active header icons white on Ore UI.
+- Verified: `bash scripts/test.sh` pass, `./agent-build.sh` packs release/BE-Matica.levipack, `scripts/preview.sh` now also writes build/preview/*_ore.png (checked move/blocks/toast: readable).
+- Not done: phone test. Next: install the levipack, Settings > Panel style > Ore UI, open the control panel (Move tab, Blocks tab/material list) and check colours, active tab, text readability; also switch to Minecraft and Flat and back, restart the game and confirm the choice persists.
+- Known preview gap (pre-existing): panel_preview's `_sub` tap finds no control, so substitute*.png shows the list, not the substitute screen.
