@@ -56,4 +56,5 @@ SRC=(src/materials_panel.cpp src/skin.cpp src/skin_core.cpp src/icons.cpp src/im
 rm -f "$OUT"/*.png
 # PREVIEW_APK=<a real game apk> previews with what that game version ships.
 BEMATICA_GAME_APK="${PREVIEW_APK:-$PWD/$OUT/fake_game.apk}" "$OUT/panel_preview" "$OUT" skin
+BEMATICA_GAME_APK="${PREVIEW_APK:-$PWD/$OUT/fake_game.apk}" "$OUT/panel_preview" "$OUT" ore
 "$OUT/panel_preview" "$OUT" flat

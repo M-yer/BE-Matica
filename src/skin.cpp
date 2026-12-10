@@ -35,6 +35,9 @@ Texture gTextures[] = {
     {"textures/ui/edit_box_indent.png", nullptr, {}, {}},
 };
 
+// The Ore UI look, made here (same 9-slice technique as the game's JSON UI textures); filled by load().
+Texture gOre[std::size(gTextures)] = {};
+
 Font gFont;
 std::atomic_bool gReady{false};
 std::mutex gMu;                    // guards loading and the registered-image set
@@ -130,6 +133,28 @@ void bevel(Texture &t, uint32_t outline, uint32_t light, uint32_t fill, uint32_t
   t.slice = {3, 3, 3, 3};
 }
 
+// 8x8, 3-pixel borders: 1-pixel outline, a highlight row on top and a `shadowH`-row shade at the bottom.
+void flat(Texture &t, uint32_t outline, uint32_t highlight, uint32_t face, uint32_t shade, int shadowH) {
+  t.image.w = t.image.h = 8;
+  t.image.rgba.assign(8 * 8 * 4, 0);
+  for (int y = 0; y < 8; ++y)
+    for (int x = 0; x < 8; ++x) {
+      const uint32_t c = x == 0 || y == 0 || x == 7 || y == 7 ? outline : y >= 7 - shadowH ? shade : y == 1 ? highlight : face;
+      uint8_t *p = &t.image.rgba[(y * 8 + x) * 4];
+      p[0] = c >> 16 & 0xFF, p[1] = c >> 8 & 0xFF, p[2] = c & 0xFF, p[3] = 0xFF;
+    }
+  t.slice = {3, 3, 3, 3};
+}
+
+void oreTexture(int box, Texture &t) {
+  switch (static_cast<Box>(box)) {
+    case Box::Panel: return flat(t, 0x1E1E1F, 0x313233, 0x313233, 0x313233, 0);
+    case Box::Button: return flat(t, 0x1E1E1F, 0x7B7B7C, 0x5A5B5C, 0x48494A, 2);
+    case Box::ButtonOn: return flat(t, 0x1E1E1F, 0x72A763, 0x639D52, 0x3C8527, 2);
+    case Box::Well: return flat(t, 0x1E1E1F, 0x1B1B1C, 0x1B1B1C, 0x1B1B1C, 0);
+  }
+}
+
 void drawnTexture(int box, Texture &t) {
   switch (static_cast<Box>(box)) {
     case Box::Panel: return bevel(t, 0x000000, 0xFFFFFF, 0xC6C6C6, 0x555555, 2, 2);
@@ -176,12 +201,15 @@ void load() {
     const float l = 0.3f * p[0] + 0.59f * p[1] + 0.11f * p[2];
     for (int c = 0; c < 3; ++c) p[c] = static_cast<uint8_t>(std::clamp((l + (p[c] - l) * 0.5f) * 0.85f, 0.0f, 255.0f));
   }
+  for (int i = 0; i < static_cast<int>(std::size(gOre)); ++i) oreTexture(i, gOre[i]);
   if (all) gReady = true;
 }
 
-std::atomic<bool> gEnabled{true};
+std::atomic<bool> gEnabled{true}, gOreUi{false};
 
 void setEnabled(bool on) { gEnabled = on; }
+void setStyle(Style style) { gOreUi = style == Style::OreUi; }
+bool oreUi() { return gOreUi; }
 bool available() { return gReady && gEnabled; }
 
 // A glyph is 7 of its 8 pixels tall, against about 0.7 em of cap height in the launcher's font; a scale a little under
@@ -199,6 +227,7 @@ void drawText(std::vector<mm::DrawCommand> &cmds, float x, float y, int scale, u
               bool shadow) {
   const float x0 = std::round(x), y0 = std::round(y);
   int pen = 0;  // font pixels
+  shadow = shadow && !gOreUi;  // Ore UI text has no drop shadow
   std::lock_guard lock(gMu);
   for (uint8_t code : glyphCodes(gFont, s)) {
     if (gFont.width[code]) {
@@ -221,8 +250,9 @@ bool drawBox(std::vector<mm::DrawCommand> &cmds, Box box, float x, float y, floa
   const int iw = static_cast<int>(std::lround(w)), ih = static_cast<int>(std::lround(h));
   if (iw < 1 || ih < 1) return false;
   char id[64];
-  const Texture &tex = gTextures[static_cast<int>(box)];
-  std::snprintf(id, sizeof id, "bematica.skin.n.%d.%d.%d.%d", static_cast<int>(box), iw, ih, scale);
+  const bool ore = gOreUi;
+  const Texture &tex = (ore ? gOre : gTextures)[static_cast<int>(box)];
+  std::snprintf(id, sizeof id, "bematica.skin.%s.%d.%d.%d.%d", ore ? "o" : "n", static_cast<int>(box), iw, ih, scale);
   {
     std::lock_guard lock(gMu);
     if (!gRegistered.count(id)) {

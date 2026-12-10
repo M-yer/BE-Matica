@@ -215,6 +215,8 @@ bool tapControl(bematica::MaterialsPanel &p, const char *key, const char *value 
   return false;
 }
 
+std::string gSuffix;  // "_ore" for the Ore UI style
+
 void snap(bematica::MaterialsPanel &p, const std::string &dir, const std::string &name) {
   std::vector<mm::DrawCommand> cmds;
   {
@@ -222,16 +224,17 @@ void snap(bematica::MaterialsPanel &p, const std::string &dir, const std::string
     cmds = gCmds;
   }
   const int m = 40;
-  render(cmds, dir + "/" + name + ".png", std::min<int>(p.x_, p.bx_) - m, std::min<int>(p.y_, p.by_) - m,
+  render(cmds, dir + "/" + name + gSuffix + ".png", std::min<int>(p.x_, p.bx_) - m, std::min<int>(p.y_, p.by_) - m,
          std::max<int>(p.x_ + p.w_, p.bx_ + p.bs_) + m, std::max<int>(p.y_ + p.h_, p.by_ + p.bs_) + m);
 }
 
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc < 3) return std::fprintf(stderr, "usage: panel_preview <outdir> skin|flat\n"), 2;
+  if (argc < 3) return std::fprintf(stderr, "usage: panel_preview <outdir> skin|ore|flat\n"), 2;
   const std::string dir = argv[1];
-  const bool wantSkin = std::string(argv[2]) == "skin";
+  const bool ore = std::string(argv[2]) == "ore", wantSkin = ore || std::string(argv[2]) == "skin";
+  if (ore) bematica::skin::setStyle(bematica::skin::Style::OreUi), gSuffix = "_ore";
   loadFont();
 
   bematica::MaterialsPanel panel;

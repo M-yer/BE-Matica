@@ -17,6 +17,10 @@ void load();
 bool available();
 // The player's choice between this Minecraft look and the flat one; available() is false while it is off.
 void setEnabled(bool on);
+// Classic: the game's grey Minecraft boxes. OreUi: the dark Ore UI look (flat, no text shadow), drawn by BE-Matica.
+enum class Style { Classic, OreUi };
+void setStyle(Style style);
+bool oreUi();
 
 // The integer font scale whose line height is closest to `fontPx`, and the border scale that goes with it.
 int textScale(float fontPx);

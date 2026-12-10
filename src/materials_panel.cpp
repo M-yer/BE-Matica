@@ -421,9 +421,11 @@ void MaterialsPanel::redrawLocked() {
   const auto surface = mm::getHudSurfaceSize();
   const float sh = surface.height > 0 ? surface.height : 1080, sw = surface.width > 0 ? surface.width : 2400;
   if (visible_) {
-    const bool sk = skin::available();
+    const bool sk = skin::available(), light = sk && !skin::oreUi();  // light: the grey Minecraft panel
     const uint32_t accent = sk ? kSkinAccent : kAccent, dim = sk ? kSkinDim : kDim;  // on buttons and in wells
-    const uint32_t ink = sk ? kInk : kDim, inkText = sk ? kInk : kText, inkOn = sk ? kInkGreen : kAccent;  // on the panel
+    const uint32_t ink = light ? kInk : sk ? kSkinDim : kDim, inkText = light ? kInk : kText,
+                   inkOn = light ? kInkGreen : sk ? kSkinAccent : kAccent;  // on the panel
+    const uint32_t iconOn = sk && !light ? kText : accent;  // green on Ore UI's green active button would vanish
     const float font = sh * 0.032f, pad = font * 0.5f, ctrlH = font * 2.3f;
     row_ = font * 1.55f;
     headerH_ = font * 2.4f;
@@ -495,10 +497,10 @@ void MaterialsPanel::redrawLocked() {
           uint32_t color;
         };
         const bool vOn = lines_.on && verifyTotal_ > 0;
-        const Line verifyLines[] = {{vOn && lines_.progressLine, "Progress", counts_.correct, sk ? kInkGreen : kAccent},
-                                    {vOn && lines_.wrongBlock, "Wrong block", counts_.wrongType, sk ? 0xFFAA0000 : 0xFFFF6B6B},
-                                    {vOn && lines_.wrongOrientation, "Wrong orientation", counts_.wrongState, sk ? 0xFF806000 : 0xFFFFE066},
-                                    {vOn && lines_.extra, "Extra", counts_.extra, sk ? 0xFF8A008A : 0xFFFF66E6}};
+        const Line verifyLines[] = {{vOn && lines_.progressLine, "Progress", counts_.correct, inkOn},
+                                    {vOn && lines_.wrongBlock, "Wrong block", counts_.wrongType, light ? 0xFFAA0000 : 0xFFFF6B6B},
+                                    {vOn && lines_.wrongOrientation, "Wrong orientation", counts_.wrongState, light ? 0xFF806000 : 0xFFFFE066},
+                                    {vOn && lines_.extra, "Extra", counts_.extra, light ? 0xFF8A008A : 0xFFFF66E6}};
         for (const Line &l : verifyLines) {
           if (!l.show) continue;
           const std::string value = l.label[0] == 'P' ? std::to_string(l.n) + " / " + std::to_string(verifyTotal_) : std::to_string(l.n);
@@ -647,13 +649,13 @@ void MaterialsPanel::redrawLocked() {
     icon(cmds, collapsed_ ? Icon::ChevronDown : Icon::ChevronUp, bx, y_ + pad, s, dim);
     bx -= s + pad;
     button(bx, y_ + pad, s, s, "", "_tab", "move", !collapsed_ && tab_ == Tab::Move);
-    icon(cmds, Icon::Move, bx, y_ + pad, s, !collapsed_ && tab_ == Tab::Move ? accent : dim);
+    icon(cmds, Icon::Move, bx, y_ + pad, s, !collapsed_ && tab_ == Tab::Move ? iconOn : dim);
     bx -= s + pad;
     button(bx, y_ + pad, s, s, "", "_tab", "blocks", !collapsed_ && tab_ == Tab::Blocks);
-    icon(cmds, Icon::List, bx, y_ + pad, s, !collapsed_ && tab_ == Tab::Blocks ? accent : dim);
+    icon(cmds, Icon::List, bx, y_ + pad, s, !collapsed_ && tab_ == Tab::Blocks ? iconOn : dim);
     bx -= s + pad;
     button(bx, y_ + pad, s, s, "", "lock", locked_ ? "0" : "1", locked_);
-    icon(cmds, locked_ ? Icon::Lock : Icon::LockOpen, bx, y_ + pad, s, locked_ ? accent : dim);
+    icon(cmds, locked_ ? Icon::Lock : Icon::LockOpen, bx, y_ + pad, s, locked_ ? iconOn : dim);
     bx -= s + pad;
     button(bx, y_ + pad, s, s, "", "_menu", "", false);
     icon(cmds, Icon::Settings, bx, y_ + pad, s, dim);

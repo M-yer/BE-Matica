@@ -146,7 +146,7 @@ public:
     hologram::setVisible(hologramOn_);
     textured::setCacheDir(structuresDir_.parent_path() / "texture_cache");
     textured::setEnabled(texturedOn_);
-    skin::setEnabled(mcStyleOn_);
+    applyPanelStyle();
     applyLookLocked();
     easyplace::setEnabled(easyPlaceOn_);
     hologram::setOriginListener([this](std::array<int, 3> origin) {
@@ -273,9 +273,9 @@ private:
     } else if (key == "refresh") {
       if (scanLocked())
         status_ = files_.empty() ? "No structures yet" : std::to_string(files_.size()) + " structures found";
-    } else if (key == "mcstyle") {
-      mcStyleOn_ = value == "true" || value == "1";
-      skin::setEnabled(mcStyleOn_);
+    } else if (key == "panelstyle") {
+      panelStyle_ = value == "flat" ? 0 : value == "minecraft" ? 1 : 2;
+      applyPanelStyle();
       panel_.restyle();
       saveSettingsLocked();
       return;
@@ -1082,10 +1082,14 @@ private:
     schema.node(N{.id = "folder_download", .key = "folder_download", .category = "main", .title = "Use Download folder",
                   .description = "Pull all schematics from /sdcard/Download.", .type = T::Button});
 
-    schema.node(N{.id = "mcstyle", .key = "mcstyle", .category = "main", .title = "Minecraft-style panel",
-                  .description = "On: the panel uses the game's font, buttons and grey boxes. Off: the flat dark panel.",
-                  .type = T::Toggle, .defaultValue = "true", .currentValue = mcStyleOn_ ? "true" : "false",
-                  .hasCurrentValue = true});
+    N style{.id = "panelstyle", .key = "panelstyle", .category = "main", .title = "Panel style",
+            .description = "Ore UI: the dark look of the game's new menus. Minecraft: the classic grey boxes. Flat: plain dark.",
+            .type = T::Choice, .choiceStyle = mm::ConfigChoiceStyleV2::Segmented, .defaultValue = "oreui",
+            .currentValue = kPanelStyles[panelStyle_], .hasCurrentValue = true};
+    style.options.push_back({.value = "oreui", .label = "Ore UI"});
+    style.options.push_back({.value = "minecraft", .label = "Minecraft"});
+    style.options.push_back({.value = "flat", .label = "Flat"});
+    schema.node(std::move(style));
     if (hologramOk_) {
       schema.node(N{.id = "hologram", .key = "hologram", .category = "main", .title = "Show hologram",
                     .type = T::Toggle, .defaultValue = "true", .currentValue = hologramOn_ ? "true" : "false",
@@ -1232,6 +1236,14 @@ private:
                   .section = "Layers", .type = T::Button});
   }
 
+  static constexpr const char *kPanelStyles[] = {"flat", "minecraft", "oreui"};
+  int panelStyle_ = 2;  // index into kPanelStyles; Ore UI for new installs
+
+  void applyPanelStyle() {
+    skin::setEnabled(panelStyle_ != 0);
+    skin::setStyle(panelStyle_ == 2 ? skin::Style::OreUi : skin::Style::Classic);
+  }
+
   void applyVerify() {
     hologram::setVerify(verify_);
     panel_.setVerifyLines(verify_);
@@ -1248,7 +1260,8 @@ private:
       else if (key == "autoselect") autoSelectOn_ = value == "1";
       else if (key == "hologram") hologramOn_ = value == "1";
       else if (key == "textured") texturedOn_ = value == "1";
-      else if (key == "mcstyle") mcStyleOn_ = value == "1";
+      else if (key == "mcstyle") panelStyle_ = value == "1" ? 1 : 0;  // before "panelstyle" existed
+      else if (key == "panelstyle") panelStyle_ = std::clamp(std::atoi(value.c_str()), 0, 2);
       else if (key == "printer") printerOn_ = value == "1";
       else if (key == "printer_servers") printerServersOn_ = value == "1";
       else if (key == "outlines") outlinesOn_ = value == "1";
@@ -1285,7 +1298,7 @@ private:
   }
 
   void saveSettingsLocked() {
-    std::ofstream(settingsFile()) << "easyplace=" << easyPlaceOn_ << "\nairplace=" << airPlaceOn_ << "\nautoselect=" << autoSelectOn_ << "\nhologram=" << hologramOn_ << "\ntextured=" << texturedOn_ << "\nmcstyle=" << mcStyleOn_ << "\nprinter=" << printerOn_ << "\nprinter_servers=" << printerServersOn_
+    std::ofstream(settingsFile()) << "easyplace=" << easyPlaceOn_ << "\nairplace=" << airPlaceOn_ << "\nautoselect=" << autoSelectOn_ << "\nhologram=" << hologramOn_ << "\ntextured=" << texturedOn_ << "\npanelstyle=" << panelStyle_ << "\nprinter=" << printerOn_ << "\nprinter_servers=" << printerServersOn_
                                   << "\noutlines=" << outlinesOn_ << "\nfill=" << fillOn_ << "\nopacity=" << opacity_ << "\nverify=" << verify_.on
                                   << "\nverify_progress=" << verify_.progressLine << "\nverify_wrong=" << verify_.wrongBlock
                                   << "\nverify_orient=" << verify_.wrongOrientation << "\nverify_extra=" << verify_.extra
@@ -1320,7 +1333,7 @@ private:
   LookCard waila_;
   bool lookOn_ = true;
   std::string helpLang_ = "auto";  // auto | en | es | pt
-  bool hologramOk_ = false, hologramOn_ = true, texturedOn_ = false, mcStyleOn_ = true, printerOn_ = false, printerServersOn_ = false, outlinesOn_ = true, fillOn_ = true;
+  bool hologramOk_ = false, hologramOn_ = true, texturedOn_ = false, printerOn_ = false, printerServersOn_ = false, outlinesOn_ = true, fillOn_ = true;
   bool easyPlaceOk_ = false, easyPlaceOn_ = false, airPlaceOn_ = true, autoSelectOn_ = true;
   int opacity_ = 45;
   hologram::VerifySettings verify_;
