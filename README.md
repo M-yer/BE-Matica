@@ -45,6 +45,10 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first,
 - Java → Bedrock block table: [PrismarineJS/minecraft-data](https://github.com/PrismarineJS/minecraft-data) (MIT), see [data/README.md](data/README.md).
 - Sample `.litematic` test files: [schematic4j](https://github.com/SandroHc/schematic4j) (MIT), see [tests/data/litematic](tests/data/litematic).
 
+## Ore UI menu
+
+Install the [LeviDDUI](vendor/leviddui) mod next to BE-Matica and the settings show an **Open Ore UI menu** button: the same menu as a native Minecraft screen. Without LeviDDUI, BE-Matica works as before.
+
 ## License
 
-[GPL-3.0](LICENSE): you may use, change and share BE-Matica, but any mod or build that includes its code must also be released under GPL-3.0 with full source and credit. Releases up to v0.1.3-beta.4 were MIT. Not affiliated with Mojang, Microsoft, LiteLDev or the Litematica authors.
+[GPL-3.0](LICENSE): you may use, change and share BE-Matica, but any mod or build that includes its code must also be released under GPL-3.0 with full source and credit. Releases up to v0.1.3-beta.4 were MIT. `vendor/leviddui/LeviDDUI.h` is from the LeviDDUI SDK (MIT, see vendor/leviddui/LICENSE). Not affiliated with Mojang, Microsoft, LiteLDev or the Litematica authors.

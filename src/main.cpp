@@ -8,6 +8,7 @@
 #include "litematic.hpp"
 #include "materials_panel.hpp"
 #include "mapart.hpp"
+#include "oreui.hpp"
 #include "skin.hpp"
 #include "waila.hpp"
 
@@ -207,6 +208,7 @@ public:
       publishLocked();
     });
 
+    oreui::setHandler([this](const std::string &key, const std::string &value) { onSetting(key, value); });
     std::lock_guard lock(mu_);
     scanLocked();
     publishLocked();
@@ -224,6 +226,7 @@ public:
     if (worker.joinable()) worker.join();
     hologram::setProgressListener(nullptr);
     hologram::setVerifyListener(nullptr);
+    oreui::shutdown();
     hologram::setInventoryListener(nullptr);
     hologram::setSelection({}, {});
     hologram::setOriginListener(nullptr);
@@ -246,6 +249,11 @@ private:
     if (key == "import") return importFile();
     std::lock_guard lock(mu_);
     if (publishing_) return;  // the launcher echoing values from the page we are setting
+    if (key == "oreui_open") {
+      status_ = oreui::open(schemaJson_) ? "" : "The Ore UI menu needs the LeviDDUI mod and an open world";
+      publishLocked();
+      return;
+    }
     if (key.starts_with("map_")) {
       if (key == "map_create") createMapArtLocked();
       else if (!setMapOption(key, value)) return;
@@ -1054,6 +1062,9 @@ private:
     schema.category("settings", "Settings");
     schema.category("help", "Help");
 
+    if (oreui::available())
+      schema.node(N{.id = "oreui_open", .key = "oreui_open", .category = "main", .title = "Open Ore UI menu",
+                    .description = "This menu as a Minecraft screen (LeviDDUI).", .type = T::Button});
     schema.node(N{.id = "import", .key = "import", .category = "main", .title = "Import structure",
                   .description = "Pick a .mcstructure file, or a Java .litematic to convert, from your phone.", .type = T::Button});
 
@@ -1182,7 +1193,9 @@ private:
     addHelpNodes(schema);
 
     publishing_ = true;
-    if (!mm::setConfigSchemaJson(kModule, schema.toJson())) ctx_->logger().warn("BE-Matica: settings page rejected");
+    schemaJson_ = schema.toJson();
+    if (!mm::setConfigSchemaJson(kModule, schemaJson_)) ctx_->logger().warn("BE-Matica: settings page rejected");
+    oreui::refresh(schemaJson_);
     publishing_ = false;
     syncPanelLocked();
   }
@@ -1336,7 +1349,8 @@ private:
   bool enabled_ = true;
   bool controls_ = true;
   std::vector<std::string> files_;
-  std::vector<fs::path> paths_;  // where each of files_ was found (same order)
+  std::vector<fs::path> paths_;
+  std::string schemaJson_;  // the last settings page, also the source of the Ore UI menu  // where each of files_ was found (same order)
   std::string status_;
   Structure original_;  // the structure as read from its file
   Structure loaded_;    // original_ with the substitutions applied: what the hologram and Easy Place use
