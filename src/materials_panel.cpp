@@ -177,6 +177,19 @@ void MaterialsPanel::setProgress(size_t built, size_t total) {
   redrawLocked();
 }
 
+void MaterialsPanel::setVerify(const verify::Counts &counts, size_t total) {
+  std::lock_guard lock(mu_);
+  if (counts == counts_ && total == verifyTotal_) return;
+  counts_ = counts, verifyTotal_ = total;
+  redrawLocked();
+}
+
+void MaterialsPanel::setVerifyLines(const hologram::VerifySettings &lines) {
+  std::lock_guard lock(mu_);
+  lines_ = lines;
+  redrawLocked();
+}
+
 bool MaterialsPanel::insideLocked(float x, float y) const {
   return visible_ && open_ && x >= x_ && x <= x_ + w_ && y >= y_ && y <= y_ + h_;
 }
@@ -455,6 +468,26 @@ void MaterialsPanel::redrawLocked() {
         button(x_ + pad, yy, half, ctrlH, "Hologram", "hologram", hologram_ ? "0" : "1", hologram_);
         button(x_ + pad * 2 + half, yy, half, ctrlH, "Easy Place", "easyplace", easyPlace_ ? "0" : "1", easyPlace_);
         yy += ctrlH + pad * 2;
+
+        // Build verifier lines: label left, count right, in the marker's colour.
+        struct Line {
+          bool show;
+          const char *label;
+          size_t n;
+          uint32_t color;
+        };
+        const bool vOn = lines_.on && verifyTotal_ > 0;
+        const Line verifyLines[] = {{vOn && lines_.progressLine, "Progress", counts_.correct, sk ? kInkGreen : kAccent},
+                                    {vOn && lines_.wrongBlock, "Wrong block", counts_.wrongType, sk ? 0xFFAA0000 : 0xFFFF6B6B},
+                                    {vOn && lines_.wrongOrientation, "Wrong orientation", counts_.wrongState, sk ? 0xFF806000 : 0xFFFFE066},
+                                    {vOn && lines_.extra, "Extra", counts_.extra, sk ? 0xFF8A008A : 0xFFFF66E6}};
+        for (const Line &l : verifyLines) {
+          if (!l.show) continue;
+          const std::string value = l.label[0] == 'P' ? std::to_string(l.n) + " / " + std::to_string(verifyTotal_) : std::to_string(l.n);
+          text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, l.n || l.label[0] == 'P' ? l.color : ink, l.label);
+          text(cmds, x_ + w_ - pad * 2 - textWidth(value, font), yy + (row_ - font) / 2, font, l.n || l.label[0] == 'P' ? l.color : ink, value);
+          yy += row_;
+        }
       } else if (!subFor_.empty()) {
         // Substitute view: what is replaced, the search box, matching blocks, then Held block / Undo / Back.
         size_t count = 0;

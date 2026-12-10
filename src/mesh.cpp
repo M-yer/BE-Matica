@@ -212,7 +212,8 @@ outline:
   return mesh;
 }
 
-int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world) {
+int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world, bool *wantsAir) {
+  if (wantsAir) *wantsAir = false;
   const auto size = viewSize(s, view);
   int cx = world[0] - origin[0], y = world[1] - origin[1], cz = world[2] - origin[2];
   if (cx < 0 || y < 0 || cz < 0 || cx >= size[0] || y >= size[1] || cz >= size[2]) return -1;
@@ -231,6 +232,7 @@ int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &vi
   default: break;
   }
   const int32_t idx = s.layers[0][s.index(cx, y, cz)];
+  if (wantsAir) *wantsAir = idx >= 0 && s.palette[idx].name == "minecraft:air";
   return idx >= 0 && !isEmpty(s.palette[idx].name) ? idx : -1;
 }
 

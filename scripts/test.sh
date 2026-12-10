@@ -14,6 +14,7 @@ CORE=(src/nbt.cpp src/mcstructure.cpp src/library.cpp src/mesh.cpp src/gzip.cpp 
 "${CXX:-c++}" "${CXXFLAGS[@]}" tests/itemmap_test.cpp -o build/host-tests/itemmap_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" src/skin_core.cpp tests/skin_test.cpp -o build/host-tests/skin_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" tests/help_test.cpp -o build/host-tests/help_test
+"${CXX:-c++}" "${CXXFLAGS[@]}" src/verify.cpp tests/verify_test.cpp -o build/host-tests/verify_test
 build/host-tests/substitute_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tools/litematic2mcstructure.cpp -lz -o build/host-tests/litematic2mcstructure
 build/host-tests/mcstructure_test
@@ -21,6 +22,7 @@ build/host-tests/orient_test
 build/host-tests/itemmap_test
 build/host-tests/skin_test
 build/host-tests/help_test
+build/host-tests/verify_test
 build/host-tests/litematic_test tests/data/litematic
 
 # Texture atlas / resolver. Needs the header-only libraries the Android build fetches (nlohmann/json, stb in lunasvg's

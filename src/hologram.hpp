@@ -2,6 +2,7 @@
 
 #include "mcstructure.hpp"
 #include "mesh.hpp"
+#include "verify.hpp"
 
 #include <array>
 #include <atomic>
@@ -39,6 +40,16 @@ void setVisible(bool visible);
 void setOpacity(float alpha);  // 0..1
 void setOutlines(bool on);     // light blue edges on every ghost block
 void setFill(bool on);         // tinted faces on every ghost block
+// Build verifier: built cells that differ from the structure get a translucent marker with an outline (red wrong block,
+// yellow wrong orientation, magenta block where the structure wants air). Off, only same-block cells count as built.
+struct VerifySettings {
+  bool on = true, wrongBlock = true, wrongOrientation = true, extra = true;  // which markers are drawn
+  bool progressLine = true;                                                  // panel: "Progress x / y"
+  int fillOpacity = 30, outlineOpacity = 100;                                // 0..100
+};
+void setVerify(const VerifySettings &v);
+// Called on the render thread when the scan's totals change; `total` is the blocks the structure wants in the shown layers.
+void setVerifyListener(std::function<void(const verify::Counts &counts, size_t total)> listener);
 // A block was just placed at this world position: drop its ghost if it now matches the structure.
 void checkPlaced(int x, int y, int z);
 // Called on the render thread whenever the count of correctly built blocks (of those shown) changes.
