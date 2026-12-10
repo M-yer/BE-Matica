@@ -1,12 +1,16 @@
 #pragma once
 
+#include "capture.hpp"
 #include "mcstructure.hpp"
 #include "mesh.hpp"
 
 #include <array>
 #include <atomic>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
+#include <unordered_set>
 #include <string>
 
 namespace pl::log {
@@ -43,6 +47,28 @@ void setFill(bool on);         // tinted faces on every ghost block
 void checkPlaced(int x, int y, int z);
 // Called on the render thread whenever the count of correctly built blocks (of those shown) changes.
 void setProgressListener(std::function<void(size_t built, size_t total)> listener);
+
+// The world cells the hologram found built (packWorld), over every layer of the structure, not only the shown ones.
+std::unordered_set<uint64_t> placedCells();
+// Called on the render thread (about once a second) with the item counts of the local player's inventory when they change.
+void setInventoryListener(std::function<void(const std::map<std::string, size_t> &items)> listener);
+
+// Capture. The selection is drawn in the world as a box; either corner can be unset.
+void setSelection(const std::optional<std::array<int, 3>> &p1, const std::optional<std::array<int, 3>> &p2);
+// The block the player stands in (feet), from the camera.
+bool playerCell(std::array<int, 3> &cell);
+// The last block the crosshair pointed at (kept while a menu is open).
+bool lookedCell(std::array<int, 3> &cell);
+struct CaptureOutcome {
+  bool ok = false;
+  std::string error;  // why nothing was captured
+  Structure structure;
+  std::string note;   // limits that applied to a successful capture
+};
+// Reads `box` from the world on the render thread, a few milliseconds per frame. `progress` gets (cells read, total) every
+// ~10 %; `done` is called once, on the render thread. False when a capture is already running or the hook is not ready.
+bool startCapture(const Box &box, std::function<void(size_t done, size_t total)> progress,
+                  std::function<void(CaptureOutcome &&)> done);
 
 // What the player is looking at, for the look-at card. `want` is the structure's block at that cell when `inside`.
 struct LookInfo {

@@ -74,6 +74,53 @@ std::vector<Material> countMaterials(const Structure &s) {
   return out;
 }
 
+std::vector<Material> materialProgress(const Structure &s, const std::array<int, 3> &origin, const View &view,
+                                       bool visibleOnly, const std::unordered_set<uint64_t> &placed,
+                                       const std::map<std::string, size_t> *inventory) {
+  const auto names = [&](size_t k) {
+    std::string name = s.palette[k].name;
+    if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
+    return name == "air" || name == "structure_void" ? std::string() : name;
+  };
+  int y0 = 0, y1 = s.size[1] - 1;
+  if (visibleOnly && view.layers != View::Layers::All) {
+    y1 = std::min(y1, view.layer);
+    if (view.layers == View::Layers::Single) y0 = std::max(0, view.layer);
+  }
+  std::map<std::string, Material> byName;
+  for (const auto &layer : s.layers)
+    for (int x = 0; x < s.size[0]; ++x)
+      for (int y = y0; y <= y1; ++y)
+        for (int z = 0; z < s.size[2]; ++z)
+          if (const int32_t idx = layer[s.index(x, y, z)]; idx >= 0)
+            if (std::string name = names(idx); !name.empty()) ++byName[name].count;
+  View all = view;
+  all.layers = View::Layers::All;
+  std::map<std::string, size_t> built;
+  for (uint64_t key : placed) {
+    const auto cell = unpackWorld(key);
+    const int32_t idx = expectedAt(s, origin, visibleOnly ? view : all, cell);
+    if (idx >= 0)
+      if (std::string name = names(idx); !name.empty()) ++built[name];
+  }
+  std::vector<Material> out;
+  for (auto &[name, m] : byName) {
+    m.name = name;
+    m.missing = m.count - std::min(m.count, built[name]);
+    std::string item = itemmap::itemFor("minecraft:" + name);
+    if (item.empty()) item = "minecraft:" + name;
+    if (inventory) {
+      m.haveKnown = true;
+      if (const auto it = inventory->find(item); it != inventory->end()) m.have = it->second;
+    }
+    out.push_back(std::move(m));
+  }
+  std::sort(out.begin(), out.end(), [](const Material &a, const Material &b) {
+    return a.count != b.count ? a.count > b.count : a.name < b.name;
+  });
+  return out;
+}
+
 void substituteBlock(Structure &s, const std::string &from, const BlockState &to) {
   const std::string full = "minecraft:" + from;
   for (auto &entry : s.palette) {

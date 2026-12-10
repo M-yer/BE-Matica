@@ -68,6 +68,11 @@ inline uint64_t packWorld(int x, int y, int z) {
          (static_cast<uint64_t>(static_cast<uint32_t>(y) & 0x1FFFFF) << 21) | (static_cast<uint32_t>(z) & 0x1FFFFF);
 }
 
+inline std::array<int, 3> unpackWorld(uint64_t v) {
+  const auto signed21 = [](uint64_t f) { return static_cast<int>(f & 0x100000 ? static_cast<int64_t>(f) - 0x200000 : static_cast<int64_t>(f)); };
+  return {signed21(v >> 42), signed21((v >> 21) & 0x1FFFFF), signed21(v & 0x1FFFFF)};
+}
+
 // Palette index the structure wants at a world block, or -1 when the block is outside the structure,
 // hidden by the layer view, or air / structure void.
 int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world);
