@@ -6,6 +6,7 @@
 #include "library.hpp"
 #include "litematic.hpp"
 #include "materials_panel.hpp"
+#include "mapart.hpp"
 #include "skin.hpp"
 #include "waila.hpp"
 
@@ -20,12 +21,14 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace bematica {
@@ -57,6 +60,10 @@ public:
     return mod;
   }
 
+  ~Mod() {
+    if (mapArtWorker_.joinable()) mapArtWorker_.join();
+  }
+
   bool load(pl::mod::ModContext &ctx) {
     ctx.logger().info("BE-Matica {} loaded (built {} {})", ctx.info().version, __DATE__, __TIME__);
     return true;
@@ -64,6 +71,7 @@ public:
 
   bool enable(pl::mod::ModContext &ctx) {
     ctx_ = &ctx;
+    mapArtClosing_ = false;
     structuresDir_ = appStorageDir() / "BE-Matica" / "structures";
     std::error_code ec;
     fs::create_directories(structuresDir_, ec);
@@ -192,6 +200,13 @@ public:
   }
 
   bool disable(pl::mod::ModContext &ctx) {
+    std::thread worker;
+    {
+      std::lock_guard lock(mu_);
+      mapArtClosing_ = true;
+      worker = std::move(mapArtWorker_);
+    }
+    if (worker.joinable()) worker.join();
     hologram::setProgressListener(nullptr);
     hologram::setOriginListener(nullptr);
     hologram::setLookListener(nullptr);
@@ -209,9 +224,16 @@ public:
 
 private:
   void onSetting(std::string_view key, std::string_view value) {
+    if (key == "map_picture") return pickPicture();
     if (key == "import") return importFile();
     std::lock_guard lock(mu_);
     if (publishing_) return;  // the launcher echoing values from the page we are setting
+    if (key.starts_with("map_")) {
+      if (key == "map_create") createMapArtLocked();
+      else if (!setMapOption(key, value)) return;
+      publishLocked();
+      return;
+    }
     if (onSubstituteLocked(key, value)) return;
     if (key == "file") {
       // The launcher can send the chosen file again on its own; reloading would drop substitutions.
@@ -482,6 +504,129 @@ private:
       status_ += " (" + std::to_string(info.unknownBlocks.size()) + " Java block types have no Bedrock match and were left out)";
   }
 
+  void pickPicture() {
+    if (pl::input::openDocument("image/*", [this](const pl::input::DocumentResult &r) {
+      std::lock_guard lock(mu_);
+      if (mapArtClosing_) return;
+      if (r.success) {
+        picturePath_ = r.path;
+        pictureName_ = fs::path(r.displayName.empty() ? r.path : r.displayName).filename().string();
+        status_ = "Selected " + pictureName_;
+      } else if (!r.error.empty()) status_ = r.error;
+      publishLocked();
+    })) return;
+    std::lock_guard lock(mu_);
+    status_ = "Picture picker unavailable";
+    publishLocked();
+  }
+
+  void createMapArtLocked() {
+    if (mapArtClosing_ || creatingMapArt_) return;
+    if (picturePath_.empty()) { status_ = "Choose a picture first"; return; }
+    if (mapArtWorker_.joinable()) mapArtWorker_.join();
+    creatingMapArt_ = true;
+    status_ = "Creating map art from " + pictureName_;
+    mapArtWorker_ = std::thread([this, path = picturePath_, picture = pictureName_, options = mapOptions_,
+                                 folder = structuresDir_] {
+      std::string name, error;
+      try {
+        Image image;
+        mapart::Result result;
+        if (mapart::readPicture(path, image, error) && mapart::generate(image, options, result, error)) {
+          image = {};
+          auto stem = fs::path(picture).stem().string() + "_mapart";
+          name = writeMapArt(folder, stem, saveMcstructure(result.structure), error);
+        }
+      } catch (const std::bad_alloc &) {
+        error = "Not enough memory. Try a smaller picture or fewer maps.";
+      }
+      std::lock_guard lock(mu_);
+      creatingMapArt_ = false;
+      if (mapArtClosing_) return;
+      if (name.empty()) status_ = error;
+      else if (scanLocked()) status_ = "Created " + name + ". Select it in Structure.";
+      publishLocked();
+    });
+  }
+
+  static std::string writeMapArt(const fs::path &folder, const std::string &stem,
+                                 const std::vector<uint8_t> &bytes, std::string &error) {
+    // Repeated creates preserve previous builds, including structures copied in by the owner.
+    for (unsigned n = 1; ; ++n) {
+      std::string name = stem + (n == 1 ? "" : "_" + std::to_string(n)) + ".mcstructure";
+      auto path = folder / name;
+      FILE *f = std::fopen(path.c_str(), "wbx");
+      if (!f) {
+        if (errno == EEXIST) continue;
+        error = "Could not create " + name;
+        return {};
+      }
+      bool ok = std::fwrite(bytes.data(), 1, bytes.size(), f) == bytes.size();
+      if (std::fclose(f) != 0 || !ok) {
+        std::error_code ec;
+        fs::remove(path, ec);
+        error = "Could not finish writing " + name;
+        return {};
+      }
+      return name;
+    }
+  }
+
+  bool setMapOption(std::string_view key, std::string_view value) {
+    if (key == "map_palette") {
+      editPalette_ = value == "true" || value == "1";
+      return true;
+    }
+    if (value.size() != 1 || value[0] < '0' || value[0] > '3') return false;
+    int i = value[0] - '0';
+    if (key == "map_width") mapOptions_.mapsX = i+1;
+    else if (key == "map_length") mapOptions_.mapsZ = i+1;
+    else if (key == "map_mode" && i < 2) mapOptions_.staircase = i == 1;
+    else if (key == "map_sampling" && i < 2) mapOptions_.nearest = i == 1;
+    else if (key == "map_dither") mapOptions_.dither = static_cast<mapart::Dither>(i);
+    else {
+      for (size_t k = 0; k < std::size(mapart::colors); ++k)
+        if (key == std::string("map_color_") + mapart::colors[k].block && i <= (mapart::colors[k].alternative ? 2 : 1)) {
+          mapOptions_.choices[k] = i-1;
+          return true;
+        }
+      return false;
+    }
+    return true;
+  }
+
+  void addMapArtNodes(mm::ConfigSchemaBuilder &schema) {
+    using N = mm::ConfigNodeV2;
+    using T = mm::ConfigControlTypeV2;
+    auto choice = [&](std::string key, std::string title, int selected, std::initializer_list<const char *> labels) {
+      N node{.id = key, .key = key, .category = "main", .title = title, .section = "Map art", .type = T::Choice,
+             .choiceStyle = mm::ConfigChoiceStyleV2::Dropdown, .currentValue = std::to_string(selected), .hasCurrentValue = true};
+      for (auto label : labels)
+        if (label) node.options.push_back({.value = std::to_string(node.options.size()), .label = label});
+      schema.node(std::move(node));
+    };
+    schema.node(N{.id = "map_picture", .key = "map_picture", .category = "main", .title = "Choose picture",
+                  .description = pictureName_.empty() ? "Pick a PNG or JPEG." : pictureName_, .section = "Map art", .type = T::Button});
+    if (pictureName_.empty()) return;
+    choice("map_width", "Maps wide", mapOptions_.mapsX-1, {"1","2","3","4"});
+    choice("map_length", "Maps long", mapOptions_.mapsZ-1, {"1","2","3","4"});
+    choice("map_mode", "Build mode", mapOptions_.staircase, {"Flat","Staircase"});
+    choice("map_sampling", "Resampling", mapOptions_.nearest, {"Area average","Nearest (pixel art)"});
+    choice("map_dither", "Dithering", int(mapOptions_.dither), {"None","Floyd–Steinberg","Atkinson","Stucki"});
+    schema.node(N{.id = "map_palette", .key = "map_palette", .category = "main", .title = "Edit color palette",
+                  .section = "Map art", .type = T::Toggle, .currentValue = editPalette_ ? "true" : "false", .hasCurrentValue = true});
+    if (editPalette_) {
+      for (size_t i = 0; i < std::size(mapart::colors); ++i) {
+        const auto &c = mapart::colors[i];
+        choice(std::string("map_color_")+c.block, c.block, mapOptions_.choices[i]+1, {"Disabled", c.block, c.alternative});
+      }
+    }
+    schema.node(N{.id = "map_create", .key = "map_create", .category = "main", .title = "Create",
+                  .description = mapOptions_.staircase ? "Place the reference row one block north of the map edge."
+                                                       : "Align the art with the map edge. Level the ground immediately north.",
+                  .section = "Map art", .type = T::Button, .disabled = creatingMapArt_});
+  }
+
   void importFile() {
     bool started = pl::input::openDocument("*/*", [this](const pl::input::DocumentResult &r) {
       std::lock_guard lock(mu_);
@@ -682,6 +827,8 @@ private:
 
     schema.node(N{.id = "import", .key = "import", .category = "main", .title = "Import structure",
                   .description = "Pick a .mcstructure file, or a Java .litematic to convert, from your phone.", .type = T::Button});
+
+    addMapArtNodes(schema);
 
     N file{.id = "file", .key = "file", .category = "main", .title = "Structure", .type = T::Choice,
            .choiceStyle = mm::ConfigChoiceStyleV2::Dropdown, .currentValue = loadedName_, .hasCurrentValue = true};
@@ -900,6 +1047,13 @@ private:
   bool originTyped_ = false;  // build progress at the last report, -1 until the structure's first check
   std::string savedName_;
   View savedView_;
+  fs::path picturePath_;
+  std::string pictureName_;
+  mapart::Options mapOptions_;
+  bool editPalette_ = false;
+  std::thread mapArtWorker_;
+  bool creatingMapArt_ = false;
+  bool mapArtClosing_ = false;
   fs::path structuresDir_;
   fs::path folderDir_;  // the launcher setting "Structure folder"; empty for none
   // Recursive: the launcher may call back into onSetting while a settings page is being set.

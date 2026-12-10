@@ -52,3 +52,15 @@ if [[ -d "$DEPS/nlohmann_json-src/include" && -d "$DEPS/lunasvg-src/plutovg/sour
 else
   echo "SKIPPED texture tests: need $DEPS (nlohmann_json-src, lunasvg-src) and the pack zip $PACK"
 fi
+
+# The offline Android build can point FetchContent at an existing checkout outside build/_deps.
+SVG_SOURCE="$DEPS/lunasvg-src"
+if [[ ! -f "$SVG_SOURCE/plutovg/source/plutovg-stb-image.h" && -f build/CMakeCache.txt ]]; then
+  SVG_SOURCE=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_LUNASVG:[^=]*=//p' build/CMakeCache.txt)
+fi
+MAPFLAGS=("${CXXFLAGS[@]}" -O2 -I"$SVG_SOURCE/plutovg/source")
+MAPCORE=(src/mapart.cpp src/image.cpp src/nbt.cpp src/mcstructure.cpp src/library.cpp src/blockmap.cpp
+         src/gzip.cpp src/litematic.cpp build/host-tests/block_map_data.S)
+"${CXX:-c++}" "${MAPFLAGS[@]}" "${MAPCORE[@]}" tests/mapart_test.cpp -lz -o build/host-tests/mapart_test
+build/host-tests/mapart_test
+"${CXX:-c++}" "${MAPFLAGS[@]}" "${MAPCORE[@]}" tools/mapart_cli.cpp -lz -o build/host-tests/mapart_cli
