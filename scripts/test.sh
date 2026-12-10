@@ -63,7 +63,7 @@ if [[ ! -f "$SVG_SOURCE/plutovg/source/plutovg-stb-image.h" && -f build/CMakeCac
   SVG_SOURCE=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_LUNASVG:[^=]*=//p' build/CMakeCache.txt)
 fi
 MAPFLAGS=("${CXXFLAGS[@]}" -O2 -I"$SVG_SOURCE/plutovg/source")
-MAPCORE=(src/mapart.cpp src/image.cpp src/nbt.cpp src/mcstructure.cpp src/library.cpp src/blockmap.cpp
+MAPCORE=(src/mapart.cpp src/image.cpp src/nbt.cpp src/mcstructure.cpp src/library.cpp src/mesh.cpp src/texresolve.cpp src/blockmap.cpp
          src/gzip.cpp src/litematic.cpp build/host-tests/block_map_data.S)
 "${CXX:-c++}" "${MAPFLAGS[@]}" "${MAPCORE[@]}" tests/mapart_test.cpp -lz -o build/host-tests/mapart_test
 build/host-tests/mapart_test
