@@ -1,10 +1,12 @@
 #include "hologram.hpp"
 
+#include "easyplace.hpp"
 #include "game.hpp"
 #include "itemmap.hpp"
 #include "mesh.hpp"
 #include "texresolve.hpp"
 #include "textured.hpp"
+#include "verify.hpp"
 
 #include <pl/Logger.hpp>
 #include <pl/memory/Hook.hpp>
@@ -60,6 +62,10 @@ std::atomic_bool gVisible{true};
 std::atomic<float> gAlpha{0.45f};
 std::atomic_bool gOutlines{true}, gFill{true};
 std::unordered_set<uint64_t> gPlaced;  // world positions already built correctly (guarded by gMu)
+std::unordered_map<uint64_t, verify::Cell> gMarks;  // built cells that are wrong or extra (guarded by gMu)
+std::shared_ptr<const verify::Markers> gMarkMesh;   // their markers, rebuilt with the mesh (guarded by gMu)
+VerifySettings gVerify;                             // guarded by gMu
+std::function<void(const verify::Counts &, size_t)> gVerifyListener;  // guarded by gMu
 std::vector<uint64_t> gPending;        // positions placed since the last check (guarded by gMu)
 bool gFullCheck = true;                 // check every shown block once (guarded by gMu)
 size_t gTotal = 0;                      // shown structure blocks, counted by the full check (guarded by gMu)
@@ -86,13 +92,30 @@ std::function<void(const LookInfo &)> gLookListener;  // guarded by gMu
 
 bool finite(const Vec3f &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
+constexpr size_t kMaxMarkers = 4000;
+
+int unpackAxis(uint64_t v) { return static_cast<int>(v & 0x100000 ? static_cast<int64_t>(v) - 0x200000 : static_cast<int64_t>(v)); }
+
 void rebuildLocked() {
   // With the textured view on and the atlas ready the mesh also carries the texture coordinates of every face.
   const auto atlas = textured::atlasWanted() ? textured::atlas() : nullptr;
   std::optional<TextureResolver> resolver;
   if (atlas) resolver.emplace(*atlas);
+  // Right block, wrong states: hidden like a built one unless orientation markers show it. A wrong block replaces its
+  // ghost by a marker. Both only while the verifier is on; off, only same-type cells are hidden, as before.
+  std::unordered_set<uint64_t> hidden;
+  std::vector<verify::Marked> marked;
+  for (const auto &[key, kind] : gMarks) {
+    using verify::Cell;
+    const bool marker = gVerify.on && (kind == Cell::WrongType ? gVerify.wrongBlock
+                                       : kind == Cell::WrongState ? gVerify.wrongOrientation : gVerify.extra);
+    if (kind != Cell::Extra && (marker || kind == Cell::WrongState)) hidden.insert(key);
+    if (marker) marked.push_back({unpackAxis(key >> 42), unpackAxis((key >> 21) & 0x1FFFFF), unpackAxis(key & 0x1FFFFF), kind});
+  }
+  hidden.insert(gPlaced.begin(), gPlaced.end());
+  gMarkMesh = marked.empty() ? nullptr : std::make_shared<const verify::Markers>(verify::buildMarkers(marked, kMaxMarkers));
   gMesh = gStructure ? std::make_shared<const HologramMesh>(
-                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, &gPlaced, resolver ? &*resolver : nullptr))
+                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, &hidden, resolver ? &*resolver : nullptr))
                      : nullptr;
 }
 
@@ -101,12 +124,12 @@ void submit(void *screenContext, void *tess, void *material) {
   gRenderMesh(screenContext, tess, material, scratch);
 }
 
-void drawQuads(void *sc, void *tess, void *mat, const HologramMesh &m, const Vec3f &cam, float alpha) {
-  for (size_t from = 0; from < m.quads.size(); from += kQuadBatch) {
-    const size_t to = std::min(m.quads.size(), from + kQuadBatch);
+void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, const Vec3f &cam, float alpha) {
+  for (size_t from = 0; from < quads.size(); from += kQuadBatch) {
+    const size_t to = std::min(quads.size(), from + kQuadBatch);
     gBegin(tess, nullptr, QuadList, static_cast<int>((to - from) * 4), 0);
     for (size_t i = from; i < to; ++i) {
-      const Quad &q = m.quads[i];
+      const Quad &q = quads[i];
       gColor(tess, q.r, q.g, q.b, alpha);
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
     }
@@ -114,11 +137,12 @@ void drawQuads(void *sc, void *tess, void *mat, const HologramMesh &m, const Vec
   }
 }
 
-void drawLines(void *sc, void *tess, void *mat, const std::vector<Line> &lines, const Vec3f &cam) {
+void drawLines(void *sc, void *tess, void *mat, const std::vector<Line> &lines, const Vec3f &cam,
+               std::array<float, 4> rgba = {0.3f, 0.75f, 1.0f, 1.0f}) {
   for (size_t from = 0; from < lines.size(); from += kLineBatch) {
     const size_t to = std::min(lines.size(), from + kLineBatch);
     gBegin(tess, nullptr, LineList, static_cast<int>((to - from) * 2), 0);
-    gColor(tess, 0.3f, 0.75f, 1.0f, 1.0f);
+    gColor(tess, rgba[0], rgba[1], rgba[2], rgba[3]);
     for (size_t i = from; i < to; ++i) {
       const Line &l = lines[i];
       gVertex(tess, l.a.x - cam.x, l.a.y - cam.y, l.a.z - cam.z);
@@ -269,12 +293,81 @@ uintptr_t familyOf(uintptr_t type) {
   return it != folded.end() ? it->second : type;
 }
 
-// Ghost blocks the world already has right (same block type) are dropped from the hologram; checked twice a second
-// on the render thread through the level renderer's BlockSource.
+uintptr_t untag(const void *p) { return reinterpret_cast<uintptr_t>(p) & 0x00FFFFFFFFFFFFFFULL; }
+
+// Block types a placement just replaces (air and the like). Render thread only.
+bool clearType(uintptr_t type) {
+  static std::unordered_set<uintptr_t> types;
+  if (types.empty())
+    for (const char *n : {"air", "water", "flowing_water", "lava", "flowing_lava", "short_grass", "tall_grass"})
+      if (const uintptr_t t = typeOf(std::string("minecraft:") + n)) types.insert(t);
+  return types.count(type) > 0;
+}
+
+// Blocks the structure wants in the shown layers. No world reads.
+size_t countWanted(const Structure &s, const View &view) {
+  std::vector<char> block(s.palette.size());
+  for (size_t k = 0; k < block.size(); ++k) block[k] = s.palette[k].name != "minecraft:air" && s.palette[k].name != "minecraft:structure_void";
+  size_t n = 0;
+  for (int x = 0; x < s.size[0]; ++x)
+    for (int y = 0; y < s.size[1]; ++y) {
+      if ((view.layers == View::Layers::Single && y != view.layer) || (view.layers == View::Layers::UpTo && y > view.layer)) continue;
+      for (int z = 0; z < s.size[2]; ++z) {
+        const int32_t idx = s.layers[0][s.index(x, y, z)];
+        n += idx >= 0 && block[idx];
+      }
+    }
+  return n;
+}
+
+// The verifier's scan of the world against the structure, render thread only. Cells are numbered over the shown box
+// (viewSize) x-major, then y, then z.
+verify::Scanner gScan;
+std::array<int, 3> gScanOrigin{}, gScanSize{};
+View gScanView;
+std::unordered_map<int32_t, const void *> gExpected;  // palette index -> the Block with the structure's states, null = unknown
+
+std::array<int, 3> scanCell(size_t i) {
+  const int sz = gScanSize[2], sy = gScanSize[1];
+  return {gScanOrigin[0] + static_cast<int>(i / (static_cast<size_t>(sy) * sz)), gScanOrigin[1] + static_cast<int>(i / sz % sy),
+          gScanOrigin[2] + static_cast<int>(i % sz)};
+}
+
+// How the world's block at `world` compares with what the structure wants there; `last` when it can't be read.
+verify::Cell cellState(void *source, const Structure &s, std::array<int, 3> world, verify::Cell last) {
+  bool wantsAir;
+  const int32_t want = expectedAt(s, gScanOrigin, gScanView, world, &wantsAir);
+  if (want < 0 && !wantsAir) return verify::Cell::Skip;
+  const void *block = gGetBlock(source, BlockPos{world[0], world[1], world[2]});
+  const void *type = nullptr;
+  if (!block || !safeRead(static_cast<const char *>(block) + off::Block_blockType, &type, 8) || !type) return last;
+  const uintptr_t worldType = untag(type);
+  if (want < 0) return verify::classify(false, clearType(worldType), false, false);
+  const BlockState &bs = s.palette[want];
+  const uintptr_t family = familyOf(worldType);
+  const bool sameType = family == typeOf(bs.name);
+  bool sameState = true;
+  // Powered forms were folded onto the placed one, so their states differ by design.
+  if (sameType && family == worldType && !bs.states.items.empty()) {
+    auto [it, fresh] = gExpected.try_emplace(want, nullptr);
+    if (fresh) it->second = easyplace::blockWithStates(bs, gScanView);
+    sameState = !it->second || untag(it->second) == untag(block);
+  }
+  return verify::classify(true, !sameType && clearType(worldType), sameType, sameState);
+}
+
+// Checks the world against the structure on the render thread through the level renderer's BlockSource: positions
+// placed since the last frame at once, everything else by a scan limited to ~1.5 ms a frame, repeated 4 times a second
+// once it has covered the whole box. Built cells leave the ghost mesh; wrong ones become markers.
 void refreshPlaced(const char *levelRenderer, const Structure &s) {
+  using Clock = std::chrono::steady_clock;
+  using verify::Cell;
+  static Clock::time_point nextSweep, lastRebuild;
+  static bool dirty = false;  // the hidden set or markers changed, the mesh is stale
+  static verify::Counts lastCounts;
+  static size_t lastBuilt = SIZE_MAX, lastTotal = SIZE_MAX;
   std::vector<uint64_t> pending;
   bool full;
-  std::unordered_set<uint64_t> placed;
   std::array<int, 3> origin;
   View view;
   {
@@ -282,69 +375,72 @@ void refreshPlaced(const char *levelRenderer, const Structure &s) {
     full = gFullCheck;
     gFullCheck = false;
     pending.swap(gPending);
-    placed = gPlaced, origin = gOrigin, view = gView;
+    origin = gOrigin, view = gView;
   }
-  if (!full && pending.empty()) return;  // nothing placed since the last check: no world reads at all
+  if (full) {  // after showing or moving: start the scan over
+    const auto size = viewSize(s, view);
+    gScan.reset(static_cast<size_t>(size[0]) * size[1] * size[2]);
+    gScanOrigin = origin, gScanSize = size, gScanView = view;
+    gExpected.clear();
+    nextSweep = {};
+    const size_t total = countWanted(s, view);
+    std::lock_guard lock(gMu);
+    gTotal = total;
+  }
+  if (pending.empty() && gScan.size() == 0) return;
   void *source = blockSource(levelRenderer);
   if (!source) return;
-  auto matches = [&](int x, int y, int z, int32_t palette) {
-    const BlockPos pos{x, y, z};
-    const void *block = gGetBlock(source, pos);
-    const void *type = nullptr;
-    const bool ok = block && safeRead(static_cast<const char *>(block) + off::Block_blockType, &type, 8) && type &&
-                    familyOf(reinterpret_cast<uintptr_t>(type) & 0x00FFFFFFFFFFFFFFULL) == typeOf(s.palette[palette].name);
-    if (!ok && !full && gLog)  // placements are rare, so each miss is logged to compare the two types
-      gLog->info("Hologram: {} {} {} wants {} ({:#x}), world block {} type {}", x, y, z, s.palette[palette].name,
-                 typeOf(s.palette[palette].name), block, type);
-    return ok;
+  struct Delta {
+    uint64_t key;
+    Cell from, to;
   };
-  bool changed = false;
-  size_t total = 0;
-  if (full) {  // once after showing or moving: every cell, since the mesh only holds the visible shell
-    const auto size = viewSize(s, view);
-    for (int x = 0; x < size[0]; ++x)
-      for (int y = 0; y < size[1]; ++y)
-        for (int z = 0; z < size[2]; ++z) {
-          const int wx = origin[0] + x, wy = origin[1] + y, wz = origin[2] + z;
-          const int32_t want = expectedAt(s, origin, view, {wx, wy, wz});
-          if (want >= 0) ++total;
-          if (want >= 0 && matches(wx, wy, wz, want) && placed.insert(packWorld(wx, wy, wz)).second) changed = true;
-        }
-  }
-  auto sx = [](uint64_t v) { return static_cast<int>(v & 0x100000 ? static_cast<int64_t>(v) - 0x200000 : static_cast<int64_t>(v)); };
-  if (!full) {  // built cells the player broke since come back as ghosts
-    for (auto it = placed.begin(); it != placed.end();) {
-      const int x = sx(*it >> 42), y = sx((*it >> 21) & 0x1FFFFF), z = sx(*it & 0x1FFFFF);
-      const int32_t want = expectedAt(s, origin, view, {x, y, z});
-      if (want >= 0 && matches(x, y, z, want)) {
-        ++it;
-      } else {
-        it = placed.erase(it);
-        changed = true;
-      }
-    }
-  }
+  std::vector<Delta> deltas;
+  auto record = [&](size_t i, Cell from, Cell to) {
+    const auto c = scanCell(i);
+    deltas.push_back({packWorld(c[0], c[1], c[2]), from, to});
+  };
   for (uint64_t key : pending) {  // just placed
-    const int x = sx(key >> 42), y = sx((key >> 21) & 0x1FFFFF), z = sx(key & 0x1FFFFF);
-    const int32_t want = expectedAt(s, origin, view, {x, y, z});
-    if (want >= 0 && matches(x, y, z, want) && placed.insert(key).second) changed = true;
+    const std::array<int, 3> c{unpackAxis(key >> 42), unpackAxis((key >> 21) & 0x1FFFFF), unpackAxis(key & 0x1FFFFF)};
+    const int dx = c[0] - gScanOrigin[0], dy = c[1] - gScanOrigin[1], dz = c[2] - gScanOrigin[2];
+    if (dx < 0 || dy < 0 || dz < 0 || dx >= gScanSize[0] || dy >= gScanSize[1] || dz >= gScanSize[2]) continue;
+    const size_t i = (static_cast<size_t>(dx) * gScanSize[1] + dy) * gScanSize[2] + dz;
+    const Cell was = gScan.state(i), now = cellState(source, s, c, was);
+    if (gScan.set(i, now)) record(i, was, now);
+    if (gLog) gLog->info("Hologram: placement {} {} {} checks as state {}", c[0], c[1], c[2], static_cast<int>(now));
   }
-  if (gLog)
-    gLog->info("Hologram: {} check, {} placed, {} built cells", full ? "full" : "placement", pending.size(), placed.size());
-  if (!changed && !full) return;
+  if (gScan.size() > 0 && Clock::now() >= nextSweep) {
+    const size_t sweeps = gScan.sweeps();
+    const auto deadline = Clock::now() + std::chrono::microseconds(1500);
+    while (gScan.sweeps() == sweeps && Clock::now() < deadline)
+      gScan.step(128, [&](size_t i) { return cellState(source, s, scanCell(i), gScan.state(i)); }, record);
+    if (gScan.sweeps() != sweeps) nextSweep = Clock::now() + std::chrono::milliseconds(250);
+  }
   std::function<void(size_t, size_t)> progress;
-  size_t built;
+  std::function<void(const verify::Counts &, size_t)> verifyListener;
+  verify::Counts counts;
+  size_t built, total;
   {
     std::lock_guard lock(gMu);
     if (gFullCheck) return;  // moved while checking: these positions are stale, the next frame redoes it
-    if (full) gTotal = total;
-    if (changed) {
-      gPlaced = std::move(placed);
-      rebuildLocked();
+    auto shown = [](Cell c) { return c != Cell::Missing && c != Cell::Skip; };  // only these change the mesh
+    for (const Delta &d : deltas) {
+      gPlaced.erase(d.key), gMarks.erase(d.key);
+      if (d.to == Cell::Correct) gPlaced.insert(d.key);
+      else if (d.to == Cell::WrongType || d.to == Cell::WrongState || d.to == Cell::Extra) gMarks[d.key] = d.to;
+      dirty |= shown(d.from) || shown(d.to);
     }
-    progress = gProgress, built = gPlaced.size(), total = gTotal;
+    // The scan changes things in bulk, so its changes wait for a quarter second; a placement shows at once.
+    if (dirty && (!pending.empty() || Clock::now() - lastRebuild >= std::chrono::milliseconds(250))) {
+      rebuildLocked();
+      dirty = false, lastRebuild = Clock::now();
+    }
+    counts = gScan.counts(), total = gTotal;
+    built = counts.correct + (gVerify.on && gVerify.wrongOrientation ? 0 : counts.wrongState);
+    progress = gProgress, verifyListener = gVerifyListener;
   }
-  if (progress) progress(built, total);
+  if (progress && (built != lastBuilt || total != lastTotal)) progress(built, total);
+  if (verifyListener && (!(counts == lastCounts) || total != lastTotal)) verifyListener(counts, total);
+  lastBuilt = built, lastTotal = total, lastCounts = counts;
 }
 
 bool placedAt(int x, int y, int z) {
@@ -610,6 +706,8 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
   if (!finite(cam)) return;
 
   std::shared_ptr<const HologramMesh> mesh;
+  std::shared_ptr<const verify::Markers> markers;
+  VerifySettings vs;
   std::function<void(std::array<int, 3>)> originListener;
   {
     std::lock_guard lock(gMu);
@@ -619,12 +717,13 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
       // The camera sits at eye height (1.62 blocks above the feet).
       gOrigin = {static_cast<int>(std::floor(cam.x)), static_cast<int>(std::floor(cam.y - 1.62f)),
                  static_cast<int>(std::floor(cam.z))};
-      gPlaced.clear();
+      gPlaced.clear(), gMarks.clear();
       gFullCheck = true;
       rebuildLocked();
     }
     if (gMesh && !gMesh->textured && textured::atlasWanted()) rebuildLocked();  // the atlas became ready
     mesh = gMesh;
+    markers = gMarkMesh, vs = gVerify;
     if (gStructure && gOriginListener && (!gOriginReported || gOrigin != gReportedOrigin)) {
       gReportedOrigin = gOrigin, gOriginReported = true;
       originListener = gOriginListener;
@@ -699,10 +798,18 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
       drewTextured = textured::draw(screenContext, tess, static_cast<const char *>(self), lrp, mesh->blocks, *structure, view, cam);
     if (tintColor) tintColor[3] = 1.0f;
   }
-  if (!drewTextured && haveFace && gFill.load(std::memory_order_relaxed)) drawQuads(screenContext, tess, faceMat, *mesh, cam, gAlpha.load(std::memory_order_relaxed));
+  if (!drewTextured && haveFace && gFill.load(std::memory_order_relaxed)) drawQuads(screenContext, tess, faceMat, mesh->quads, cam, gAlpha.load(std::memory_order_relaxed));
   if (haveLine) {
     if (!outlineDrawn) drawLines(screenContext, tess, lineMat, mesh->lines, cam);
     if (gOutlines.load(std::memory_order_relaxed)) drawLines(screenContext, tess, lineMat, mesh->blockLines, cam);
+  }
+  if (markers) {
+    if (haveFace && vs.fillOpacity > 0) drawQuads(screenContext, tess, faceMat, markers->quads, cam, vs.fillOpacity / 100.0f);
+    if (haveLine && vs.outlineOpacity > 0)
+      for (verify::Cell kind : {verify::Cell::WrongType, verify::Cell::WrongState, verify::Cell::Extra}) {
+        const auto c = verify::markerColor(kind);
+        drawLines(screenContext, tess, lineMat, markers->lines[verify::markerSlot(kind)], cam, {c[0], c[1], c[2], vs.outlineOpacity / 100.0f});
+      }
   }
   {
     std::shared_ptr<const Structure> structure;
@@ -792,7 +899,7 @@ void uninstall() {
 
 void show(std::shared_ptr<const Structure> s, bool atPlayer) {
   std::lock_guard lock(gMu);
-  gPlaced.clear();
+  gPlaced.clear(), gMarks.clear();
   gFullCheck = true;
   gStructure = std::move(s);
   rebuildLocked();
@@ -804,7 +911,7 @@ void moveToPlayer() { gPlaceAtPlayer = true; }
 void setOrigin(std::array<int, 3> origin) {
   std::lock_guard lock(gMu);
   gPlaceAtPlayer = false;
-  gPlaced.clear();
+  gPlaced.clear(), gMarks.clear();
   gFullCheck = true;
   gOrigin = origin;
   rebuildLocked();
@@ -824,7 +931,7 @@ Snapshot snapshot() {
 
 void nudge(int dx, int dy, int dz) {
   std::lock_guard lock(gMu);
-  gPlaced.clear();
+  gPlaced.clear(), gMarks.clear();
   gFullCheck = true;
   gOrigin[0] += dx, gOrigin[1] += dy, gOrigin[2] += dz;
   rebuildLocked();
@@ -835,7 +942,7 @@ void nudgeView(int forward, int right) {
   const auto [fx, fz] = gForward;
   // Right of the facing direction: facing south (+Z) the right hand points west (-X).
   const int dx = forward * fx - right * fz, dz = forward * fz + right * fx;
-  gPlaced.clear();
+  gPlaced.clear(), gMarks.clear();
   gFullCheck = true;
   gOrigin[0] += dx, gOrigin[2] += dz;
   rebuildLocked();
@@ -843,7 +950,7 @@ void nudgeView(int forward, int right) {
 
 void setView(const View &view) {
   std::lock_guard lock(gMu);
-  gPlaced.clear();
+  gPlaced.clear(), gMarks.clear();
   gFullCheck = true;
   gView = view;
   rebuildLocked();
@@ -852,6 +959,17 @@ void setVisible(bool visible) { gVisible = visible; }
 void setOpacity(float alpha) { gAlpha = std::clamp(alpha, 0.05f, 1.0f); }
 void setOutlines(bool on) { gOutlines = on; }
 void setFill(bool on) { gFill = on; }
+void setVerify(const VerifySettings &v) {
+  std::lock_guard lock(gMu);
+  const bool remesh = v.on != gVerify.on || v.wrongBlock != gVerify.wrongBlock || v.wrongOrientation != gVerify.wrongOrientation ||
+                      v.extra != gVerify.extra;
+  gVerify = v;
+  if (remesh && gStructure) rebuildLocked();
+}
+void setVerifyListener(std::function<void(const verify::Counts &, size_t)> listener) {
+  std::lock_guard lock(gMu);
+  gVerifyListener = std::move(listener);
+}
 void setProgressListener(std::function<void(size_t, size_t)> listener) {
   std::lock_guard lock(gMu);
   gProgress = std::move(listener);

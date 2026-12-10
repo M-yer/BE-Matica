@@ -26,6 +26,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace bematica {
@@ -112,6 +113,7 @@ public:
       std::lock_guard lock(mu_);
       autoLockLocked(built, total);
     });
+    hologram::setVerifyListener([this](const verify::Counts &counts, size_t total) { panel_.setVerify(counts, total); });
     const auto surface = mm::getHudSurfaceSize();
     ctx.logger().info("BE-Matica: HUD surface {}x{}", surface.width, surface.height);
 
@@ -119,6 +121,7 @@ public:
     hologram::setOpacity(opacity_ / 100.0f);
     hologram::setOutlines(outlinesOn_);
     hologram::setFill(fillOn_);
+    applyVerify();
     hologram::setVisible(hologramOn_);
     textured::setCacheDir(structuresDir_.parent_path() / "texture_cache");
     textured::setEnabled(texturedOn_);
@@ -193,6 +196,7 @@ public:
 
   bool disable(pl::mod::ModContext &ctx) {
     hologram::setProgressListener(nullptr);
+    hologram::setVerifyListener(nullptr);
     hologram::setOriginListener(nullptr);
     hologram::setLookListener(nullptr);
     waila_.update({});
@@ -308,6 +312,20 @@ private:
       hologram::setOutlines(outlinesOn_);
       hologram::setFill(fillOn_);
       saveSettingsLocked();
+    } else if (key.starts_with("verify")) {
+      const bool on = value == "true" || value == "1";
+      const int n = std::clamp(std::atoi(std::string(value).c_str()), 0, 100);
+      if (key == "verify") verify_.on = on;
+      else if (key == "verify_progress") verify_.progressLine = on;
+      else if (key == "verify_wrong") verify_.wrongBlock = on;
+      else if (key == "verify_orient") verify_.wrongOrientation = on;
+      else if (key == "verify_extra") verify_.extra = on;
+      else if (key == "verify_fill") verify_.fillOpacity = n;
+      else if (key == "verify_outline") verify_.outlineOpacity = n;
+      else return;
+      applyVerify();
+      saveSettingsLocked();
+      if (key.ends_with("fill") || key.ends_with("outline")) return;  // slider: no page change needed
     } else if (key == "opacity") {
       opacity_ = std::clamp(std::atoi(std::string(value).c_str()), 10, 100);
       hologram::setOpacity(opacity_ / 100.0f);
@@ -750,6 +768,26 @@ private:
       schema.node(N{.id = "fill", .key = "fill", .category = "main", .title = "Tinted fill",
                     .description = "Coloured see-through faces. Turn off for outlines only.", .type = T::Toggle,
                     .defaultValue = "true", .currentValue = fillOn_ ? "true" : "false", .hasCurrentValue = true});
+      schema.node(N{.id = "verify", .key = "verify", .category = "main", .title = "Build verifier",
+                    .description = "Marks built blocks that differ from the structure: red = wrong block, yellow = wrong "
+                                   "orientation, magenta = a block where the structure wants air. Only shown layers are checked.",
+                    .type = T::Toggle, .defaultValue = "true", .currentValue = verify_.on ? "true" : "false", .hasCurrentValue = true});
+      if (verify_.on) {
+        for (const auto &[key, title, value] :
+             {std::tuple{"verify_wrong", "Wrong block", verify_.wrongBlock},
+              std::tuple{"verify_orient", "Wrong orientation", verify_.wrongOrientation},
+              std::tuple{"verify_extra", "Extra block", verify_.extra},
+              std::tuple{"verify_progress", "Progress line", verify_.progressLine}})
+          schema.node(N{.id = key, .key = key, .category = "main", .title = std::string("Verifier: ") + title,
+                        .description = "Marker and count line in the panel.", .type = T::Toggle, .defaultValue = "true",
+                        .currentValue = value ? "true" : "false", .hasCurrentValue = true});
+        schema.node(N{.id = "verify_fill", .key = "verify_fill", .category = "main", .title = "Marker fill opacity",
+                      .type = T::SliderInt, .defaultValue = "30", .currentValue = std::to_string(verify_.fillOpacity),
+                      .hasCurrentValue = true, .minValue = "0", .maxValue = "100", .step = "5", .unit = "%"});
+        schema.node(N{.id = "verify_outline", .key = "verify_outline", .category = "main", .title = "Marker outline opacity",
+                      .type = T::SliderInt, .defaultValue = "100", .currentValue = std::to_string(verify_.outlineOpacity),
+                      .hasCurrentValue = true, .minValue = "0", .maxValue = "100", .step = "5", .unit = "%"});
+      }
       if (!loadedName_.empty()) addPlacementNodes(schema);
     }
     schema.node(N{.id = "refresh", .key = "refresh", .category = "main", .title = "Refresh list",
@@ -816,6 +854,11 @@ private:
                   .section = "Layers", .type = T::Button});
   }
 
+  void applyVerify() {
+    hologram::setVerify(verify_);
+    panel_.setVerifyLines(verify_);
+  }
+
   // The launcher doesn't restore toggle values between launches, so BE-Matica keeps its own.
   fs::path settingsFile() const { return structuresDir_.parent_path() / "settings.txt"; }
 
@@ -833,6 +876,13 @@ private:
       else if (key == "outlines") outlinesOn_ = value == "1";
       else if (key == "fill") fillOn_ = value == "1";
       else if (key == "opacity") opacity_ = std::clamp(std::atoi(value.c_str()), 10, 100);
+      else if (key == "verify") verify_.on = value == "1";
+      else if (key == "verify_progress") verify_.progressLine = value == "1";
+      else if (key == "verify_wrong") verify_.wrongBlock = value == "1";
+      else if (key == "verify_orient") verify_.wrongOrientation = value == "1";
+      else if (key == "verify_extra") verify_.extra = value == "1";
+      else if (key == "verify_fill") verify_.fillOpacity = std::clamp(std::atoi(value.c_str()), 0, 100);
+      else if (key == "verify_outline") verify_.outlineOpacity = std::clamp(std::atoi(value.c_str()), 0, 100);
       else if (key == "structure") savedName_ = value;
       else if (key == "origin") haveOrigin_ = std::sscanf(value.c_str(), "%d,%d,%d", &origin_[0], &origin_[1], &origin_[2]) == 3;
       else if (key == "rotation") savedView_.rotation = std::clamp(std::atoi(value.c_str()), 0, 3);
@@ -856,7 +906,10 @@ private:
 
   void saveSettingsLocked() {
     std::ofstream(settingsFile()) << "easyplace=" << easyPlaceOn_ << "\nairplace=" << airPlaceOn_ << "\nautoselect=" << autoSelectOn_ << "\nhologram=" << hologramOn_ << "\ntextured=" << texturedOn_ << "\nmcstyle=" << mcStyleOn_ << "\nprinter=" << printerOn_ << "\nprinter_servers=" << printerServersOn_
-                                  << "\noutlines=" << outlinesOn_ << "\nfill=" << fillOn_ << "\nopacity=" << opacity_ << "\n"
+                                  << "\noutlines=" << outlinesOn_ << "\nfill=" << fillOn_ << "\nopacity=" << opacity_ << "\nverify=" << verify_.on
+                                  << "\nverify_progress=" << verify_.progressLine << "\nverify_wrong=" << verify_.wrongBlock
+                                  << "\nverify_orient=" << verify_.wrongOrientation << "\nverify_extra=" << verify_.extra
+                                  << "\nverify_fill=" << verify_.fillOpacity << "\nverify_outline=" << verify_.outlineOpacity << "\n"
                                   << "structure=" << loadedName_ << "\norigin=" << origin_[0] << ',' << origin_[1] << ','
                                   << origin_[2] << "\nrotation=" << view_.rotation << "\nmirror=" << view_.mirror
                                   << "\nlayers=" << static_cast<int>(view_.layers) << "\nlayer=" << view_.layer
@@ -890,6 +943,7 @@ private:
   bool hologramOk_ = false, hologramOn_ = true, texturedOn_ = false, mcStyleOn_ = true, printerOn_ = false, printerServersOn_ = false, outlinesOn_ = true, fillOn_ = true;
   bool easyPlaceOk_ = false, easyPlaceOn_ = false, airPlaceOn_ = true, autoSelectOn_ = true;
   int opacity_ = 45;
+  hologram::VerifySettings verify_;
   View view_;
   // Placement kept across launches: the structure's world origin, and the name/view read at start-up.
   std::array<int, 3> origin_{};

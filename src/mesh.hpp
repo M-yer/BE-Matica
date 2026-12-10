@@ -69,7 +69,9 @@ inline uint64_t packWorld(int x, int y, int z) {
 }
 
 // Palette index the structure wants at a world block, or -1 when the block is outside the structure,
-// hidden by the layer view, or air / structure void.
-int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world);
+// hidden by the layer view, or air / structure void. `wantsAir` (optional) tells a visible cell the structure
+// explicitly wants empty (an air entry) from the other -1 cases.
+int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world,
+                   bool *wantsAir = nullptr);
 
 }  // namespace bematica

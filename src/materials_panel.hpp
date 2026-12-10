@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hologram.hpp"
 #include "library.hpp"
 
 #include <pl/Input.hpp>
@@ -33,6 +34,9 @@ public:
   void setLayer(int layer, int layerCount, bool single);
   void setState(bool hologram, bool easyPlace, bool mirror, bool locked);
   void setProgress(size_t built, size_t total);
+  // Build verifier totals, and which of its count lines the Move tab shows.
+  void setVerify(const verify::Counts &counts, size_t total);
+  void setVerifyLines(const hologram::VerifySettings &lines);
   void restyle();  // after the Minecraft / flat look changes
 
 private:
@@ -57,6 +61,9 @@ private:
   bool single_ = false;
   bool hologram_ = false, easyPlace_ = false, mirror_ = false, locked_ = false;
   size_t built_ = 0, total_ = 0;
+  verify::Counts counts_;
+  size_t verifyTotal_ = 0;
+  hologram::VerifySettings lines_;
   enum class Tab { Move, Blocks } tab_ = Tab::Move;
   bool collapsed_ = false;
   std::vector<Control> controls_;  // tappable buttons from the last redraw
