@@ -41,7 +41,7 @@ bool isEmpty(const std::string &name) {
 
 bool loadLitematic(std::span<const uint8_t> data, Structure &out, LitematicInfo &info, std::string &error) {
   std::vector<uint8_t> raw;
-  if (!gunzip(data, raw, 256u << 20, error)) return false;
+  if (!gunzip(data, raw, 1536u << 20, error)) return false;
   nbt::Tag root;
   if (!nbt::parse(raw, root, error, nbt::Endian::Big)) return false;
   std::vector<uint8_t>().swap(raw);  // the parsed tree holds everything now

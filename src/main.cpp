@@ -257,6 +257,11 @@ private:
       // The launcher can send the chosen file again on its own; reloading would drop substitutions.
       if (value == loadedName_) return;
       loadLocked(std::string(value));
+    } else if (key == "folder" || key == "folder_download") {
+      folderDir_ = key == "folder" ? fs::path(std::string(value)) : fs::path("/sdcard/Download");
+      saveSettingsLocked();
+      if (scanLocked())
+        status_ = std::to_string(files_.size()) + " structures found" + (folderDir_.empty() ? "" : " (incl. " + folderDir_.string() + ")");
     } else if (key == "refresh") {
       if (scanLocked())
         status_ = files_.empty() ? "No structures yet" : std::to_string(files_.size()) + " structures found";
@@ -716,7 +721,8 @@ private:
     files_.clear();
     std::vector<fs::path> dirs{structuresDir_}, unreadable;
     if (!folderDir_.empty()) dirs.push_back(folderDir_);
-    for (const auto &p : findStructures(dirs, &unreadable)) files_.push_back(p.filename().string());
+    paths_ = findStructures(dirs, &unreadable);
+    for (const auto &p : paths_) files_.push_back(p.filename().string());
     if (unreadable.empty()) return true;
     status_ = "Can't read " + folderDir_.string() + ": check the path, and give LeviLauncher All files access";
     ctx_->logger().warn("BE-Matica: {}", status_);
@@ -726,9 +732,9 @@ private:
   // The imported copy wins over a file of the same name in the structure folder, as in the list.
   fs::path structurePathLocked(const std::string &name) const {
     const auto file = fs::path(name).filename();
-    std::error_code ec;
-    if (folderDir_.empty() || fs::exists(structuresDir_ / file, ec)) return structuresDir_ / file;
-    return folderDir_ / file;
+    for (const auto &p : paths_)
+      if (p.filename() == file) return p;
+    return structuresDir_ / file;
   }
 
   // `view` and `origin` restore a saved placement; without them the structure appears at the player, or at the
@@ -1058,6 +1064,12 @@ private:
     for (const auto &f : files_) file.options.push_back({.value = f, .label = f});
     if (files_.empty()) file.description = "Import a structure to get started.";
     schema.node(std::move(file));
+    schema.node(N{.id = "folder", .key = "folder", .category = "main", .title = "Schematics folder",
+                  .description = "Also list every .mcstructure and .litematic in this folder and its subfolders. "
+                                 "Folders outside the launcher's own need All files access for LeviLauncher.",
+                  .type = T::Text, .currentValue = folderDir_.string(), .hasCurrentValue = true});
+    schema.node(N{.id = "folder_download", .key = "folder_download", .category = "main", .title = "Use Download folder",
+                  .description = "Pull all schematics from /sdcard/Download.", .type = T::Button});
 
     schema.node(N{.id = "mcstyle", .key = "mcstyle", .category = "main", .title = "Minecraft-style panel",
                   .description = "On: the panel uses the game's font, buttons and grey boxes. Off: the flat dark panel.",
@@ -1237,6 +1249,7 @@ private:
       else if (key == "verify_fill") verify_.fillOpacity = std::clamp(std::atoi(value.c_str()), 0, 100);
       else if (key == "verify_outline") verify_.outlineOpacity = std::clamp(std::atoi(value.c_str()), 0, 100);
       else if (key == "structure") savedName_ = value;
+      else if (key == "folder" && !value.empty()) folderDir_ = value;  // set in game; overrides the launcher setting
       else if (key == "origin") haveOrigin_ = std::sscanf(value.c_str(), "%d,%d,%d", &origin_[0], &origin_[1], &origin_[2]) == 3;
       else if (key == "rotation") savedView_.rotation = std::clamp(std::atoi(value.c_str()), 0, 3);
       else if (key == "mirror") savedView_.mirror = value == "1";
@@ -1264,7 +1277,7 @@ private:
                                   << "\nverify_progress=" << verify_.progressLine << "\nverify_wrong=" << verify_.wrongBlock
                                   << "\nverify_orient=" << verify_.wrongOrientation << "\nverify_extra=" << verify_.extra
                                   << "\nverify_fill=" << verify_.fillOpacity << "\nverify_outline=" << verify_.outlineOpacity << "\n"
-                                  << "structure=" << loadedName_ << "\norigin=" << origin_[0] << ',' << origin_[1] << ','
+                                  << "folder=" << folderDir_.string() << "\nstructure=" << loadedName_ << "\norigin=" << origin_[0] << ',' << origin_[1] << ','
                                   << origin_[2] << "\nrotation=" << view_.rotation << "\nmirror=" << view_.mirror
                                   << "\nlayers=" << static_cast<int>(view_.layers) << "\nlayer=" << view_.layer << "\nscope=" << scopeVisible_
                                   << "\nlocked=" << locked_ << "\nautolock=" << autoLockOn_
@@ -1316,13 +1329,14 @@ private:
   bool creatingMapArt_ = false;
   bool mapArtClosing_ = false;
   fs::path structuresDir_;
-  fs::path folderDir_;  // the launcher setting "Structure folder"; empty for none
+  fs::path folderDir_;  // extra schematics folder (set in game, else the launcher setting); empty for none
   // Recursive: the launcher may call back into onSetting while a settings page is being set.
   std::recursive_mutex mu_;
   bool publishing_ = false;
   bool enabled_ = true;
   bool controls_ = true;
   std::vector<std::string> files_;
+  std::vector<fs::path> paths_;  // where each of files_ was found (same order)
   std::string status_;
   Structure original_;  // the structure as read from its file
   Structure loaded_;    // original_ with the substitutions applied: what the hologram and Easy Place use

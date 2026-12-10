@@ -11,16 +11,24 @@ namespace bematica {
 namespace fs = std::filesystem;
 
 std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs, std::vector<fs::path> *unreadable) {
+  constexpr int kMaxDepth = 3;  // subfolder levels: Download/<site>/<pack>/<sub>/x.litematic
+  constexpr size_t kMaxEntries = 50000;  // stops a scan of a huge folder tree from hanging the menu
   std::vector<fs::path> files;
   for (const auto &dir : dirs) {
     std::error_code ec;
-    fs::directory_iterator it(dir, ec);
+    fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec);
     if (ec && unreadable) unreadable->push_back(dir);
-    for (fs::directory_iterator end; !ec && it != end; it.increment(ec)) {
+    size_t seen = 0;
+    for (fs::recursive_directory_iterator end; !ec && it != end && ++seen < kMaxEntries; it.increment(ec)) {
       const auto &p = it->path();
+      const bool hidden = p.filename().string().starts_with('.');
+      if (it->is_directory(ec)) {
+        if (hidden || it.depth() >= kMaxDepth) it.disable_recursion_pending();
+        continue;
+      }
       const bool known = p.extension() == ".mcstructure" || p.extension() == ".litematic";
       const bool taken = std::any_of(files.begin(), files.end(), [&](const fs::path &f) { return f.filename() == p.filename(); });
-      if (known && !taken && it->is_regular_file(ec)) files.push_back(p);
+      if (known && !hidden && !taken && it->is_regular_file(ec)) files.push_back(p);
     }
   }
   std::sort(files.begin(), files.end(), [](const fs::path &a, const fs::path &b) { return a.filename() < b.filename(); });
@@ -28,8 +36,7 @@ std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs, std::vec
 }
 
 bool loadStructureFile(const fs::path &file, Structure &out, std::string &error) {
-  // Bigger files are far beyond any structure a phone can preview.
-  constexpr std::uintmax_t kMaxFileSize = 32u << 20;
+  constexpr std::uintmax_t kMaxFileSize = 500u << 20;
   std::error_code ec;
   const auto size = fs::file_size(file, ec);
   if (ec) {
@@ -37,7 +44,7 @@ bool loadStructureFile(const fs::path &file, Structure &out, std::string &error)
     return false;
   }
   if (size > kMaxFileSize) {
-    error = "file larger than 32 MB";
+    error = "file larger than 500 MB";
     return false;
   }
   std::ifstream in(file, std::ios::binary);

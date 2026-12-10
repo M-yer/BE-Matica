@@ -26,7 +26,7 @@ struct Box {
 Box boxOf(const std::array<int, 3> &a, const std::array<int, 3> &b);
 
 // A structure block saves at most 64 x 384 x 64 cells (1.57 M). The cap is a little above that: two block-index layers
-// of 4 bytes each make a 2 M cell file about 16 MB, half of what loadStructureFile accepts (32 MB), and the phone
+// of 4 bytes each make a 2 M cell file about 16 MB, well under what loadStructureFile accepts, and the phone
 // holds the palette indices (another 16 MB) while it captures.
 constexpr size_t kMaxCaptureVolume = 2'000'000;
 constexpr int kMaxCaptureSide = 512;

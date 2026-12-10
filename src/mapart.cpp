@@ -130,7 +130,7 @@ bool generate(const Image &im, const Options &o, Result &result, std::string &er
   if (im.w <= 0 || im.h <= 0 || uint64_t(im.w) * im.h * 4 != im.rgba.size()) return fail("Invalid RGBA image");
   if (o.mapsX < 1 || o.mapsX > 4 || o.mapsZ < 1 || o.mapsZ > 4) return fail("Choose 1 to 4 maps per axis");
   const int w = o.mapsX * 128, h = o.mapsZ * 128, north = o.staircase ? 1 : 0;
-  // The structure library accepts 32 MiB files. Reserve room for NBT/palette and both dense layers.
+  // Keep generated map art under 32 MiB so the phone loads it quickly. Reserve room for NBT/palette and both dense layers.
   const int levels = o.staircase ? std::min(64, ((32 << 20) - (64 << 10)) / (8 * w * (h + north))) : 1;
   Result next;
   auto &s = next.structure;

@@ -12,7 +12,7 @@
 
 namespace bematica {
 
-// All .mcstructure and .litematic files directly inside the given folders, sorted by file name. A name found in an
+// All .mcstructure and .litematic files in the given folders and their subfolders (3 levels, hidden ones skipped), sorted by file name. A name found in an
 // earlier folder hides the same name in later ones. `unreadable` gets the folders that could not be listed.
 std::vector<std::filesystem::path> findStructures(const std::vector<std::filesystem::path> &dirs,
                                                   std::vector<std::filesystem::path> *unreadable = nullptr);
