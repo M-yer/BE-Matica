@@ -15,18 +15,21 @@ namespace bematica {
 // Floating control panel, on screen while the Controls module is on. The header shows build progress,
 // switches between the Move and Blocks tabs, collapses the panel and drags it around. Move holds the nudge,
 // rotate, mirror and layer controls plus the hologram / Easy Place toggles; Blocks holds the material
-// list, which scrolls by dragging, and tapping a row ticks it off. A row's ⋯ opens the Substitute view: search
+// list (needed / missing / in your inventory per block, hide-done and scope toggles), which scrolls by dragging, and tapping a row ticks it off. A row's ⋯ opens the Substitute view: search
 // the block list with the keyboard, take the held block, or undo.
 class MaterialsPanel {
 public:
   // `control` receives the same keys as the settings page: forward, back, left, right, up, down, rotate, mirror,
-  // layer_down, layer_up, layers, hologram, easyplace, lock; and from the Substitute view "substitute" (value
+  // layer_down, layer_up, layers, hologram, easyplace, lock; "scope" (value "visible" or "all", the material list's scope); and from the Substitute view "substitute" (value
   // "from>to"), "sub_held" (value: from) and "sub_undo" (value: the substituted block).
   void init(std::string moduleId, std::string modId,
             std::function<void(std::string_view key, std::string_view value)> control);
   void shutdown();
 
   void setContent(std::string title, std::vector<Material> materials);
+  // New numbers for the same list: keeps the ticks, the scroll position and an open Substitute view.
+  void setMaterials(std::vector<Material> materials);
+  void setScope(bool visibleOnly);  // what the list counts: the shown layers, or the whole structure
   void setVisible(bool visible);  // whether the panel is on screen at all
   void toast(std::string text);   // short message near the top of the screen
   // `layer` counts from 0; `single` is false while every layer is shown.
@@ -62,6 +65,8 @@ private:
   std::vector<Control> controls_;  // tappable buttons from the last redraw
   std::string title_;
   std::vector<Material> materials_;
+  std::vector<size_t> rows_;  // indices into materials_ of the rows shown (hide-done filters some out)
+  bool hideDone_ = false, scopeVisible_ = false;
   std::set<std::string> done_;
   std::string subFor_, search_;       // the block being substituted (empty: list view) and the search text
   bool typing_ = false;               // the search box has the keyboard

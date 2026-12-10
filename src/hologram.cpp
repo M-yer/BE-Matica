@@ -787,7 +787,14 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
   RenderLevelFn orig;
   while (!(orig = gRenderLevelOrig.load(std::memory_order_acquire))) std::this_thread::yield();
   orig(self, screenContext, frameRenderObject);
-  if (!gVisible.load(std::memory_order_relaxed) || !self || !screenContext) return;
+  if (!self || !screenContext) return;
+  // A capture and the inventory count don't depend on the hologram being shown.
+  if (char *player = at<char *>(self, off::LevelRenderer_levelRendererPlayer)) {
+    const Vec3f camera = at<Vec3f>(player, off::LevelRendererPlayer_cameraPos);
+    if (finite(camera)) pumpCapture(static_cast<const char *>(self), camera);
+  }
+  pollInventory(static_cast<const char *>(self));
+  if (!gVisible.load(std::memory_order_relaxed)) return;
 
   void *tess = at<void *>(screenContext, off::ScreenContext_tessellator);
   char *lrp = at<char *>(self, off::LevelRenderer_levelRendererPlayer);
@@ -825,8 +832,6 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
     std::lock_guard lock(gMu);
     gHaveLook = true, gLookCell = {hitPos.x, hitPos.y, hitPos.z};
   }
-  pumpCapture(static_cast<const char *>(self), cam);
-  pollInventory(static_cast<const char *>(self));
   std::array<int, 3> ghost{};
   const bool hovering = hoveredGhost(aimed, eye, dir, hitType, hitPos, ghost);
   updateLook(static_cast<const char *>(self), aimed, hitType, hitPos, hovering, ghost);

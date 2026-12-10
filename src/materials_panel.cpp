@@ -127,6 +127,18 @@ void MaterialsPanel::setContent(std::string title, std::vector<Material> materia
   redrawLocked();
 }
 
+void MaterialsPanel::setMaterials(std::vector<Material> materials) {
+  std::lock_guard lock(mu_);
+  materials_ = std::move(materials);
+  redrawLocked();
+}
+
+void MaterialsPanel::setScope(bool visibleOnly) {
+  std::lock_guard lock(mu_);
+  scopeVisible_ = visibleOnly;
+  redrawLocked();
+}
+
 void MaterialsPanel::setVisible(bool visible) {
   std::lock_guard lock(mu_);
   visible_ = visible;
@@ -267,6 +279,12 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
       value = key == "_pick" ? from + ">" + value : from;
       key = key == "_pick" ? "substitute" : key == "_held" ? "sub_held" : "sub_undo";
     }
+    if (key == "_hidedone") {
+      hideDone_ = !hideDone_;
+      scroll_ = 0;
+      redrawLocked();
+      return true;
+    }
     if (key == "_menu") {  // the gear: LeviLauncher's mod menu, where the rest of BE-Matica's settings are
       mm::requestOpenMenu();
       return true;
@@ -278,8 +296,8 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
     }
     if (key.empty() && tab_ == Tab::Blocks && subFor_.empty() && e.y > listTop_ && e.y < listBottom_) {
       const auto idx = static_cast<size_t>((e.y - listTop_ + scroll_) / itemH_);
-      if (idx < materials_.size()) {
-        const auto &name = materials_[idx].name;
+      if (idx < rows_.size()) {
+        const auto &name = materials_[rows_[idx]].name;
         if (!done_.erase(name)) done_.insert(name);
         redrawLocked();
       }
@@ -508,21 +526,29 @@ void MaterialsPanel::redrawLocked() {
                                                        std::to_string(materials_.size());
         text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, ink, title);
         yy += row_ + pad;
+        button(x_ + pad, yy, half, ctrlH, "Hide done", "_hidedone", "", hideDone_);
+        button(x_ + pad * 2 + half, yy, half, ctrlH, scopeVisible_ ? "Shown layers" : "Whole build", "scope",
+               scopeVisible_ ? "all" : "visible", scopeVisible_);
+        yy += ctrlH + pad;
+        rows_.clear();
+        for (size_t k = 0; k < materials_.size(); ++k)
+          if (!hideDone_ || materials_[k].missing > 0) rows_.push_back(k);
         listTop_ = yy;
-        itemH_ = font * 2.7f;
-        listBottom_ = listTop_ + itemH_ * 4;
+        itemH_ = font * 3.9f;  // name, needed, missing / in inventory
+        listBottom_ = listTop_ + itemH_ * 3;
         const float wellX = x_ + pad, wellW = w_ - pad * 2;
         if (!skinBox(cmds, skin::Box::Well, wellX, listTop_, wellW, listBottom_ - listTop_, font))
           roundRect(cmds, wellX, listTop_, wellW, listBottom_ - listTop_, radius, kWell);
 
-        const float contentH = itemH_ * materials_.size();
+        const float contentH = itemH_ * rows_.size();
         const float maxScroll = std::max(0.0f, contentH - (listBottom_ - listTop_));
         scroll_ = std::clamp(scroll_, 0.0f, maxScroll);
         // Each row: the name on top (full width), the count under it, the ⋯ button at the right, then the scrollbar.
         const float dotsW = row_ * 1.1f, dotsX = wellX + wellW - font * 0.7f - dotsW;
-        const float nameX = wellX + font * 0.5f, line = font * 1.2f, lineTop = (itemH_ - line - font) / 2;
-        for (size_t k = static_cast<size_t>(scroll_ / itemH_); k < materials_.size(); ++k) {
-          const float ry = listTop_ + k * itemH_ - scroll_;
+        const float nameX = wellX + font * 0.5f, line = font * 1.2f, lineTop = (itemH_ - line * 2 - font) / 2;
+        for (size_t r = static_cast<size_t>(scroll_ / itemH_); r < rows_.size(); ++r) {
+          const size_t k = rows_[r];
+          const float ry = listTop_ + r * itemH_ - scroll_;
           if (ry + itemH_ > listBottom_ + 0.5f) break;
           const bool done = done_.count(materials_[k].name) > 0;
           if (k % 2) rect(cmds, wellX, ry, wellW, itemH_, kStripe);
@@ -546,9 +572,18 @@ void MaterialsPanel::redrawLocked() {
           text(cmds, nameX, cy, font, countColor, head);
           if (b.shulkers) icon(cmds, Icon::Box, nameX + textWidth(head, font), cy + (font - boxW) / 2, boxW, kShulker);
           text(cmds, nameX + textWidth(head, font) + boxW, cy, font, countColor, tail);
+          // Third line: what is still to place, and what the inventory holds against it.
+          const Material &m = materials_[k];
+          const float ly = cy + line;
+          const std::string missing = m.missing ? "Missing " + std::to_string(m.missing) : "Done";
+          text(cmds, nameX, ly, font, m.missing ? countColor : accent, missing);
+          const std::string have = m.haveKnown ? "Have " + std::to_string(m.have) : "Have ?";
+          text(cmds, nameX + textWidth(missing, font) + font, ly, font, m.haveKnown && m.have >= m.missing ? accent : countColor, have);
           icon(cmds, Icon::Ellipsis, dotsX + (dotsW - row_) / 2, ry + (itemH_ - row_) / 2, row_, dim);
           controls_.push_back({dotsX, ry, dotsW, itemH_, "_sub", materials_[k].name.c_str()});
         }
+        if (rows_.empty())
+          text(cmds, nameX, listTop_ + (row_ - font) / 2, font, dim, materials_.empty() ? "No structure loaded" : "Everything is built");
         if (maxScroll > 0) {
           const float trackH = listBottom_ - listTop_, barH = std::max(row_, trackH * trackH / contentH);
           roundRect(cmds, wellX + wellW - font * 0.45f, listTop_ + (trackH - barH) * (scroll_ / maxScroll), font * 0.3f,
