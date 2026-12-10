@@ -4,15 +4,15 @@ Thanks for helping. This guide covers the one hard rule, how to build, and how t
 
 ## The clean-room rule (read this first)
 
-BE-Matica is MIT-licensed, so every line in it must be code its author has the right to give away.
+BE-Matica is GPL-3.0-licensed, so every line in it must be code its author has the right to give away.
 
 - **Do not copy code from other mods**, including closed-source ones and source that has no license. "Public on GitHub" does not mean "free to copy". No license means all rights reserved.
 - **Do not commit decompiler output** (Ghidra, IDA, rea, jadx, etc.) or code translated line by line from it.
 - **Do not commit Minecraft binaries or game assets.**
 - **You may** use what you learn from studying the game or other mods (which function to hook, how a file format is laid out), as long as you write the code yourself. Describe findings in your PR in your own words.
-- Code from projects with a compatible license (MIT, BSD, Apache-2.0, zlib) is fine. Keep their license notice and mention it in the PR.
+- Code from projects with a GPL-3.0-compatible license (GPL-3.0, MIT, BSD, Apache-2.0, zlib) is fine. Keep their license notice and mention it in the PR.
 
-By opening a pull request you confirm your contribution is your own work and you license it under the MIT License.
+By opening a pull request you confirm your contribution is your own work and you license it under the GPL-3.0.
 
 ## Building
 
