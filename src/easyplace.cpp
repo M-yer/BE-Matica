@@ -1,6 +1,7 @@
 #include "easyplace.hpp"
 
 #include "game.hpp"
+#include "game_identity.hpp"
 #include "hologram.hpp"
 #include "itemmap.hpp"
 #include "mesh.hpp"
@@ -184,57 +185,32 @@ bool safeRead(const void *src, void *dst, size_t n) {
 }
 
 // Class name of a polymorphic game object from its RTTI ("5Level" -> "Level"), or "" if it is not one.
-std::string className(const void *obj) {
-  const void *vtable = nullptr, *typeInfo = nullptr, *name = nullptr;
-  if (!obj || !safeRead(obj, &vtable, 8) || !vtable) return {};
-  if (!safeRead(static_cast<const char *>(vtable) - 8, &typeInfo, 8) || !typeInfo) return {};
-  if (!safeRead(static_cast<const char *>(typeInfo) + 8, &name, 8) || !name) return {};
-  char buf[33]{};
-  if (!safeRead(name, buf, 32) && !safeRead(name, buf, 16)) return {};
-  std::string_view n(buf);
-  while (!n.empty() && n.front() >= '0' && n.front() <= '9') n.remove_prefix(1);
-  return std::string(n);
-}
+VirtualIdentity gLevel{off::Level_vtGetHitResult}, gDimension{0x28}, gInventory{0x8};
+VirtualIdentity gContainer{off::Container_vtSetItem};
 
-// Game updates move fields around, so the player's level and dimension (and the dimension's block source)
-// are found by the class of what they point at. Offsets of the first match, scanned once.
-int findField(const void *obj, unsigned from, unsigned to, std::string_view suffix) {
-  for (unsigned off = from; off < to; off += 8) {
-    const void *p = nullptr;
-    if (!safeRead(static_cast<const char *>(obj) + off, &p, 8) || !p) continue;
-    const std::string name = className(p);
-    if (name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
-      return static_cast<int>(off);
-  }
-  return -1;
-}
+VirtualIdentity sourceIdentity() { return {off::BlockSource_vtSetBlock, reinterpret_cast<void *>(gSetBlock)}; }
+bool isServerPlayer(const void *player) { return VirtualIdentity{0xC8, gServerTickTarget}.matches(player); }
 
 struct Fields {
   int level = -1, dimension = -1, blockSource = -1, inventory = -1;
 };
 
-const Fields &fields(void *player) {
-  static Fields f;
-  static bool found = false;
-  if (found || !player) return f;
-  f.level = findField(player, 0x100, 0x400, "Level");
-  f.dimension = findField(player, 0x100, 0x400, "Dimension");
-  void *dimension = f.dimension >= 0 ? at<void *>(player, f.dimension) : nullptr;
-  f.blockSource = dimension ? findField(dimension, 0, 0x400, "BlockSource") : -1;
-  f.inventory = findField(player, 0x100, 0x800, "PlayerInventory");  // optional: only auto-select needs it
-  found = f.level >= 0 && f.dimension >= 0 && f.blockSource >= 0;
-  if (gLog)
-    gLog->info("EasyPlace fields: player is {}, level @{:#x}, dimension @{:#x}, block source @{:#x}, inventory @{:#x}",
-               className(player), f.level, f.dimension, f.blockSource, f.inventory);
-  return f;
+void *discover(const VirtualIdentity &identity, const void *owner, int &offset, unsigned from, unsigned to) {
+  if (void *p = identity.field(owner, offset)) return p;
+  offset = identity.find(owner, from, to);
+  return identity.field(owner, offset);
+}
+
+thread_local Fields gFields;
+
+void *sourceOf(void *player) {
+  void *dimension = discover(gDimension, player, gFields.dimension, 0x100, 0x400);
+  return discover(sourceIdentity(), dimension, gFields.blockSource, 0, 0x400);
 }
 
 char *hitResultOf(void *player) {
-  const int field = fields(player).level;
-  void *level = field >= 0 ? at<void *>(player, field) : nullptr;
-  void **vtable = level ? at<void **>(level, 0) : nullptr;
-  auto getHit = vtable ? reinterpret_cast<GetHitResultFn>(vtable[off::Level_vtGetHitResult / sizeof(void *)]) : nullptr;
-  return getHit ? static_cast<char *>(getHit(level)) : nullptr;
+  void *level = discover(gLevel, player, gFields.level, 0x100, 0x400);
+  return level ? static_cast<char *>(reinterpret_cast<GetHitResultFn>(gLevel.function)(level)) : nullptr;
 }
 
 // BlockType for a block name. Only touched on the game thread.
@@ -422,10 +398,8 @@ bool context(void *gm, Context &ctx) {
   ctx.player = at<void *>(gm, off::GameMode_player);
   if (!ctx.h.structure) return false;
   if (!ctx.player) return contextFail("player");
-  const Fields &f = fields(ctx.player);
-  void *dimension = f.dimension >= 0 ? at<void *>(ctx.player, f.dimension) : nullptr;
-  void *source = dimension && f.blockSource >= 0 ? at<void *>(dimension, f.blockSource) : nullptr;
-  if (!source) return contextFail(dimension ? "block source" : "dimension");
+  void *source = sourceOf(ctx.player);
+  if (!source) return contextFail("dimension or block source");
   const void *air = blockTypeOf("minecraft:air");
   if (!air) return contextFail("air block");
   ctx.world = {source, air};
@@ -468,13 +442,11 @@ struct InventoryView {
 };
 
 bool inventoryView(void *player, InventoryView &out) {
-  const int field = fields(player).inventory;
-  if (field < 0 || !safeRead(static_cast<char *>(player) + field, &out.inventory, 8) || !out.inventory ||
-      className(out.inventory) != "PlayerInventory")
-    return false;
+  out.inventory = discover(gInventory, player, gFields.inventory, 0x100, 0x800);
+  if (!out.inventory) return false;
   void *vtable = nullptr, *getItemPtr = nullptr;
   if (!safeRead(static_cast<char *>(out.inventory) + off::PlayerInventory_container, &out.container, 8) ||
-      !out.container || className(out.container).empty() || !safeRead(out.container, &vtable, 8) || !vtable ||
+      !out.container || !gContainer.matches(out.container) || !safeRead(out.container, &vtable, 8) || !vtable ||
       !safeRead(static_cast<char *>(vtable) + off::Container_vtGetItem, &getItemPtr, 8) || !getItemPtr)
     return false;
   out.getItem = reinterpret_cast<InventoryView::GetItemFn>(getItemPtr);
@@ -606,7 +578,7 @@ void runMoveJob(void *serverPlayer) {
     gMove.state.store(0, std::memory_order_release);
   };
   InventoryView sv;
-  if (className(serverPlayer) != "ServerPlayer" || !inventoryView(serverPlayer, sv)) {  // not ours: wait for the next tick
+  if (!isServerPlayer(serverPlayer) || !inventoryView(serverPlayer, sv)) {  // not ours: wait for the next tick
     if (std::chrono::steady_clock::now() - gMove.posted > std::chrono::seconds(2)) gMove.state.store(0, std::memory_order_release);
     return;
   }
@@ -903,9 +875,7 @@ Permutation permutationFor(void *block, uintptr_t type, const std::vector<Orient
 
 // 1 done (ok or failed, logged), 0 the server does not have the block yet.
 int runOrient(void *serverPlayer, OrientJob &j) {
-  const Fields &f = fields(serverPlayer);
-  void *dimension = f.dimension >= 0 ? at<void *>(serverPlayer, f.dimension) : nullptr;
-  void *source = dimension && f.blockSource >= 0 ? at<void *>(dimension, f.blockSource) : nullptr;
+  void *source = sourceOf(serverPlayer);
   if (!source || !gGetBlock) return 0;
   void *block = gGetBlock(source, j.pos);
   uintptr_t blockType = 0;
@@ -945,7 +915,7 @@ int runOrient(void *serverPlayer, OrientJob &j) {
 void runOrientJobs(void *serverPlayer) {
   static thread_local bool isServerPlayer = false;
   if (!isServerPlayer) {
-    if (className(serverPlayer) != "ServerPlayer") return;
+    if (!isServerPlayer(serverPlayer)) return;
     isServerPlayer = true;
   }
   std::lock_guard lock(gOrientMu);
@@ -1006,7 +976,7 @@ const void *applyFacing(const void *result, void *actor, const BlockPos *pos) {
     FacingJob &j = gFacing[i];
     if (j.pos.x != pos->x || j.pos.y != pos->y || j.pos.z != pos->z || j.type != type) continue;
     // The client's own prediction runs the same code for the LocalPlayer: leave the job for the server's placement.
-    if (className(actor) != "ServerPlayer") return result;
+    if (!isServerPlayer(actor)) return result;
     const FacingJob job = std::move(j);
     gFacing.erase(gFacing.begin() + i);
     gFacingCount.store(static_cast<int>(gFacing.size()), std::memory_order_release);
@@ -1038,14 +1008,6 @@ const void *placementDetour(void *blockType, void *actor, const BlockPos *pos, u
 }
 
 void runPaste(void *serverPlayer);
-
-bool isServerPlayer(void *p) {
-  static thread_local void *known = nullptr;
-  if (p == known) return true;
-  if (className(p) != "ServerPlayer") return false;
-  known = p;
-  return true;
-}
 
 uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
   const uint64_t result = gServerTickOrig.load(std::memory_order_acquire)(self, a1, a2, a3);
@@ -1447,9 +1409,7 @@ void runPaste(void *serverPlayer) {
     say("Pasting...");
   }
   if (!gPaste.active) return;
-  const Fields &f = fields(serverPlayer);
-  void *dimension = f.dimension >= 0 ? at<void *>(serverPlayer, f.dimension) : nullptr;
-  void *source = dimension && f.blockSource >= 0 ? at<void *>(dimension, f.blockSource) : nullptr;
+  void *source = sourceOf(serverPlayer);
   if (!source) return;
   const int64_t sx = gPaste.size[0], sz = gPaste.size[2];
   for (int n = 0; n < kPastePerTick && gPaste.next < gPaste.total; ++n, ++gPaste.next) {
@@ -1670,6 +1630,10 @@ bool install(pl::log::Logger &log, std::string &error) {
   };
   void *build = nullptr, *use = nullptr, *serverTick = nullptr, *useOn = nullptr;
   const Want wants[] = {
+      {"LevelHitResult", sig::LevelHitResult, &gLevel.function},
+      {"DimensionIdentity", sig::DimensionIdentity, &gDimension.function},
+      {"PlayerInventoryIdentity", sig::PlayerInventoryIdentity, &gInventory.function},
+      {"InventorySetItem", sig::InventorySetItem, &gContainer.function},
       {"BuildBlock", sig::BuildBlock, &build},
       {"BaseUseItem", sig::BaseUseItem, &use},
       {"UseItemOn", sig::UseItemOn, &useOn},

@@ -55,7 +55,8 @@ RenderMeshTexFn gRenderMeshTex = nullptr;
 AppendBlockFn gAppend = nullptr;
 BlockRegistryFn gRegistry = nullptr;
 BlockLookupFn gLookup = nullptr;
-using TextureWrapFn = void (*)(void *holder, uint64_t a, uint64_t b, const void *variant);
+struct TextureHolder { unsigned char bytes[0x30]; };
+using TextureWrapFn = TextureHolder (*)(uint64_t resource, bool flag, const void *variant);
 TextureWrapFn gWrap = nullptr;
 
 // Retained meshes (the LHolo approach, studied from its 26.60 Android build; own code): each 16^3 section of the
@@ -149,7 +150,7 @@ const void *blockFor(const BlockState &bs, const View &view) {
 }
 
 // Owned copy of the block atlas (LevelRenderer+0x1b8) made by the game's own variant copy, so the refcount is right.
-// holder: {a, b, variant at +0x18, index at +0x30}; the texture argument is holder+0x18. Never destroyed on purpose.
+// Keep the returned owning variant alive for the render session.
 struct Atlas {
   char *holder = nullptr;
   uint64_t source = 0;  // first word of the atlas object the copy was made from, to notice a resource reload
@@ -162,7 +163,7 @@ char *atlasTexture(const char *levelRenderer, unsigned slot = off::LevelRenderer
   uint64_t w[2]{};
   uint64_t probe = 0;
   if (!safeRead(atlasObj, w, sizeof(w)) || !w[0] || !w[1] || !safeRead(reinterpret_cast<void *>(w[0]), &probe, 8)) return nullptr;
-  if (gAtlas.holder && gAtlas.source == w[0]) return gAtlas.holder + 0x18;
+  if (gAtlas.holder && gAtlas.source == w[0]) return gAtlas.holder + 0x10;
   alignas(16) unsigned char alias[0x20]{};  // non-owning TexturePtr alias (index 1); only read by the game's copy
   const uint64_t objAddr = reinterpret_cast<uint64_t>(atlasObj);
   std::memcpy(alias, &objAddr, 8);
@@ -171,9 +172,9 @@ char *atlasTexture(const char *levelRenderer, unsigned slot = off::LevelRenderer
   char *holder = static_cast<char *>(std::aligned_alloc(16, 0x40));
   if (!holder) return nullptr;
   std::memset(holder, 0, 0x40);
-  gWrap(holder, 0, 0, alias);
+  *reinterpret_cast<TextureHolder *>(holder) = gWrap(0, false, alias);
   uint32_t got = 0;
-  std::memcpy(&got, holder + 0x30, 4);
+  std::memcpy(&got, holder + 0x28, 4);
   if (got != 1) {  // the copy did not produce a TexturePtr variant: do not use it
     info("BE-Matica: Textured atlas copy failed (variant index %u)", got);
     return nullptr;
@@ -181,7 +182,7 @@ char *atlasTexture(const char *levelRenderer, unsigned slot = off::LevelRenderer
   gAtlas = {holder, w[0]};
   info("BE-Matica: Textured atlas found at LevelRenderer+%#x (texture %#llx), owned copy %p", slot,
        static_cast<unsigned long long>(w[0]), static_cast<void *>(holder));
-  return holder + 0x18;
+  return holder + 0x10;
 }
 
 std::mutex gAtlasMu;
@@ -433,10 +434,10 @@ void install(pl::log::Logger &log) {
     }
     *w.out = reinterpret_cast<void *>(it->second);
   }
-  // No signature of its own yet: it sits 0x4e0 after the plain overload in 26.60.4; used only if its prologue matches.
+  // No signature of its own yet: it sits 0x4e4 after the plain overload in 26.70.3; used only if its prologue matches.
   {
     static constexpr uint32_t kProlog[] = {0xa9bb7bfd, 0xf9000bfc, 0xa9025ff8, 0xa90357f6, 0xa9044ff4, 0x910003fd};
-    const char *cand = reinterpret_cast<const char *>(gRenderMesh) + 0x4e0;
+    const char *cand = reinterpret_cast<const char *>(gRenderMesh) + 0x4e4;
     uint32_t got[std::size(kProlog)];
     if (safeRead(cand, got, sizeof(got)) && std::memcmp(got, kProlog, sizeof(got)) == 0)
       gRenderMeshTex = reinterpret_cast<RenderMeshTexFn>(const_cast<char *>(cand));

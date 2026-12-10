@@ -1,6 +1,7 @@
 #include "hologram.hpp"
 
 #include "game.hpp"
+#include "game_identity.hpp"
 #include "itemmap.hpp"
 #include "mesh.hpp"
 #include "texresolve.hpp"
@@ -171,43 +172,17 @@ bool safeRead(const void *src, void *dst, size_t n) {
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 
-// Class name of a polymorphic game object from its RTTI ("11ClientLevel" -> "ClientLevel"), or "".
-std::string className(const void *obj) {
-  const void *vtable = nullptr, *typeInfo = nullptr, *name = nullptr;
-  if (!obj || !safeRead(obj, &vtable, 8) || !vtable) return {};
-  if (!safeRead(static_cast<const char *>(vtable) - 8, &typeInfo, 8) || !typeInfo) return {};
-  if (!safeRead(static_cast<const char *>(typeInfo) + 8, &name, 8) || !name) return {};
-  char buf[33]{};
-  if (!safeRead(name, buf, 32) && !safeRead(name, buf, 16)) return {};
-  std::string_view n(buf);
-  while (!n.empty() && n.front() >= '0' && n.front() <= '9') n.remove_prefix(1);
-  return std::string(n);
-}
+VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSource{off::BlockSource_vtSetBlock};
 
-// The player's aim ray, from the level's current hit result, plus what it hit (type 0 is a block, at hitPos).
-// The level is found in the level renderer by its class name, and the hit result getter is only called after
-// checking it is the expected one-line field getter.
 bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType, BlockPos &hitPos) {
-  static int levelField = -2;
-  if (levelField == -2) {
-    levelField = -1;
-    for (unsigned off = 0; off < 0x1000 && levelField < 0; off += 8) {
-      const void *p = nullptr;
-      if (!safeRead(levelRenderer + off, &p, 8) || !p) continue;
-      const std::string name = className(p);
-      if (name.size() >= 5 && name.compare(name.size() - 5, 5, "Level") == 0) levelField = static_cast<int>(off);
-    }
+  static int levelField = -1;
+  void *level = gLevel.field(levelRenderer, levelField);
+  if (!level) {
+    levelField = gLevel.find(levelRenderer, 0, 0x1000);
+    level = gLevel.field(levelRenderer, levelField);
   }
-  if (levelField < 0) return false;
-  void *level = nullptr;
-  void **vtable = nullptr;
-  void *getter = nullptr;
-  if (!safeRead(levelRenderer + levelField, &level, 8) || !level || !safeRead(level, &vtable, 8) || !vtable ||
-      !safeRead(vtable + off::Level_vtGetHitResult / sizeof(void *), &getter, 8) || !getter)
-    return false;
-  uint32_t code[2]{};
-  if (!safeRead(getter, code, sizeof(code)) || (code[0] & 0xFFC003FF) != 0xF9400000 || code[1] != 0xD65F03C0) return false;
-  const char *hr = static_cast<const char *>(reinterpret_cast<GetHitResultFn>(getter)(level));
+  if (!level) return false;
+  const char *hr = static_cast<const char *>(reinterpret_cast<GetHitResultFn>(gLevel.function)(level));
   Vec3f d{};
   if (!hr || !safeRead(hr + off::HitResult_rayStart, &eye, sizeof(eye)) || !safeRead(hr + off::HitResult_rayDir, &d, sizeof(d)) ||
       !safeRead(hr + off::HitResult_type, &hitType, sizeof(hitType)) || !safeRead(hr + off::HitResult_pos, &hitPos, sizeof(hitPos)))
@@ -218,32 +193,20 @@ bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType,
   return true;
 }
 
-// The world's BlockSource, found by its class name in the level renderer or its player (logged the first time).
 void *blockSource(const char *levelRenderer) {
-  // The class is a BlockSource subclass, so match the name's ending; the renderer player is searched too.
-  static const char *sourceOwner = nullptr;
-  static int sourceField = -2;
-  if (sourceField == -2) {
-    sourceField = -1;
-    const char *player = nullptr;
-    safeRead(levelRenderer + off::LevelRenderer_levelRendererPlayer, &player, 8);
-    for (const char *owner : {levelRenderer, player}) {
-      for (unsigned off = 0; owner && off < 0x1000 && sourceField < 0; off += 8) {
-        const void *p = nullptr;
-        if (!safeRead(owner + off, &p, 8) || !p) continue;
-        const std::string name = className(p);
-        if (name.size() >= 11 && name.compare(name.size() - 11, 11, "BlockSource") == 0) {
-          sourceField = static_cast<int>(off), sourceOwner = owner;
-          if (gLog) gLog->info("Hologram: block source {} at {} + {:#x}", name, owner == levelRenderer ? "level renderer" : "renderer player", off);
-        }
-      }
-      if (sourceField >= 0) break;
+  static int offset = -1;
+  static bool onPlayer = false;
+  const char *player = nullptr;
+  safeRead(levelRenderer + off::LevelRenderer_levelRendererPlayer, &player, sizeof(player));
+  if (void *source = gSource.field(onPlayer ? player : levelRenderer, offset)) return source;
+  for (const char *owner : {levelRenderer, player}) {
+    offset = gSource.find(owner, 0, 0x1000);
+    if (offset >= 0) {
+      onPlayer = owner == player;
+      return gSource.field(owner, offset);
     }
-    if (sourceField < 0 && gLog) gLog->warn("Hologram: no block source found, built blocks can't be hidden");
   }
-  void *source = nullptr;
-  if (sourceField < 0 || !safeRead(sourceOwner + sourceField, &source, 8)) return nullptr;
-  return source;
+  return nullptr;
 }
 
 // BlockType of a block name, untagged. Render thread only.
@@ -444,7 +407,9 @@ std::string nameAt(const char *at) {
     const char *text;
     size_t size;
   };
-  const Form forms[] = {{at + 1, static_cast<size_t>(hdr[0] >> 1)}, {at + 1, static_cast<size_t>(hdr[0] & 0x7F)},
+  uint64_t borrowed = 0;
+  std::memcpy(&borrowed, hdr, sizeof(borrowed));
+  const Form forms[] = {{reinterpret_cast<const char *>(borrowed), static_cast<size_t>(size)}, {at + 1, static_cast<size_t>(hdr[0] >> 1)}, {at + 1, static_cast<size_t>(hdr[0] & 0x7F)},
                         {reinterpret_cast<const char *>(data & 0x00FFFFFFFFFFFFFFULL), static_cast<size_t>(size)}};
   for (const Form &f : forms) {
     if (f.size < 10 || f.size > 128) continue;
@@ -737,6 +702,8 @@ bool install(pl::log::Logger &log, std::string &error) {
   void *renderLevel = nullptr;
   void *origSlot = nullptr;
   const Want wants[] = {
+      {"LevelHitResult", sig::LevelHitResult, &gLevel.function},
+      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function},
       {"RenderLevel", sig::RenderLevel, &renderLevel},
       {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin)},
       {"TessellatorColor", sig::TessellatorColor, reinterpret_cast<void **>(&gColor)},

@@ -2,17 +2,20 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
+#include <cstddef>
 
-// Minecraft internals BE-Matica relies on. Found for Minecraft Bedrock 1.26.60.4 and 1.26.66.1 (arm64; every signature matches once in both).
+// Minecraft internals BE-Matica relies on. Found for Minecraft Bedrock 1.26.70.3 (Android arm64).
 // Signatures and offsets break on game updates: re-check all of them together.
 namespace bematica::game {
 
 namespace sig {
 // LevelRenderer::renderLevel(ScreenContext&, FrameRenderObject&)
-constexpr const char *RenderLevel = "FF 83 07 D1 EE AB 00 FD ED 33 16 6D EB 2B 17 6D E9 23 18 6D FD 7B 19 A9";
+constexpr const char *RenderLevel =
+    "FF 83 07 D1 EE AB 00 FD ED B3 15 6D EB AB 16 6D E9 A3 17 6D FD FB 18 A9";
 // RenderLevel minus its first 16 bytes, which another mod's inline hook may have overwritten.
 constexpr const char *RenderLevelTail =
-    "E9 23 18 6D FD 7B 19 A9 FC 67 1A A9 F8 5F 1B A9 F6 57 1C A9 F4 4F 1D A9 FD 43 06 91 57 D0 3B D5 F3 03 00 AA";
+    "E9 A3 17 6D FD FB 18 A9 FC CF 00 F9 FA 67 1A A9 F8 5F 1B A9 F6 57 1C A9 F4 4F 1D A9 FD 23 06 91 57 D0 3B D5";
 constexpr uintptr_t RenderLevelTailOffset = 16;
 // Tessellator::begin(name, primitive mode, vertex count, build face data)
 constexpr const char *TessellatorBegin = "FD 7B BC A9 F8 5F 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 03 00 91 08 60 4A 39";
@@ -33,7 +36,7 @@ constexpr const char *BuildBlock =
     "03 04 2A";
 // GameMode::baseUseItem(ItemStack&): a tap that hits no block (aiming at air)
 constexpr const char *BaseUseItem =
-    "FD 7B BC A9 FC 5F 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 03 00 91 FF 83 0C D1 57 D0 3B D5 F4 03 00 AA";
+    "FD 7B BC A9 FC 5F 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 03 00 91 FF 83 0C D1 57 D0 3B D5 F4 03 00 AA E0 03 00 91 E8 16 40 F9 F5 03 02 2A F3 03 01 AA A8 83 1F F8 ? ? ? ? E0 A3 07 91";
 // GameMode::useItemOn(ItemStack&, const BlockPos&, uchar face, const Vec3& clickPos, slot, const Block*, bool first)
 // (GameMode vtable slot 0x70). Runs on the server for every block tap; it uses the clicked block (opens a barrel)
 // unless the player sneaks with a non-empty hand. Sneak = MoveInputComponent input bit 0 or 18.
@@ -56,8 +59,7 @@ constexpr const char *SelectSlot =
     "72 A8 83 1F F8 60 00 00 54";
 // ItemStack::hasItem: true only when the stack's item has a legacy block (false for signs, doors, buckets...), see stackHasItem in easyplace.cpp.
 constexpr const char *ItemStackHasItem =
-    "08 04 40 F9 48 01 00 B4 00 01 40 F9 E0 00 00 B4 FD 7B BF A9 FD 03 00 91 ? ? ? ? 1F 00 00 F1 E0 07 9F 1A "
-    "FD 7B C1 A8 C0 03 5F D6";
+    "08 04 40 F9 ? ? ? ? 08 01 40 F9 ? ? ? ? 08 A5 40 F9 1F 01 00 F1";
 // Player::pick(const HitResult&, bool): builds the native picked ItemStack and sends BlockPickRequest.
 constexpr const char *PickBlock =
     "FF C3 02 D1 FD 7B 07 A9 F7 43 00 F9 F6 57 09 A9 F4 4F 0A A9 FD C3 01 91 57 D0 3B D5 E8 16 40 F9 A8 83 1F F8 "
@@ -69,27 +71,24 @@ constexpr const char *ItemStackCopy =
 // ItemStack::ItemStack(const Block&, int count, const CompoundTag*): constructs in place (0x98 bytes). The bl to the
 // ItemStackBase ctor is kept exact: it is what tells this ctor from its sibling ItemStack ctors.
 constexpr const char *ItemStackFromBlock =
-    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA AD F7 FF 97 ? ? ? ? ? ? ? ? 68 06 08 F8 E0 03 13 AA F3 0B 40 F9 FD "
-    "7B C2 A8 4D 62 E4 17";
+    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA EA F8 FF 97 ? ? ? ?";
 // ItemStack::ItemStack(string_view name, int count, int aux, const CompoundTag*): constructs in place (0x98 bytes) the
 // stack of the item registered under a full name ("minecraft:spruce_door"). Doors, buckets and seeds are not block items,
 // so the Block ctor above yields an empty stack for them. The bl is kept exact, like in the Block ctor.
 constexpr const char *ItemStackFromName =
-    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA 5B F8 FF 97 ? ? ? ? ? ? ? ? 68 06 08 F8 E0 03 13 AA F3 0B 40 F9 FD "
-    "7B C2 A8 35 62 E4 17";
+    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA D6 F9 FF 97 ? ? ? ?";
 // ServerPlayer's override of Player vtable slot 0xC8; runs on the server thread, `this` is the ServerPlayer
 constexpr const char *ServerPlayerTick =
-    "FF 83 03 D1 FD 7B 09 A9 F9 53 00 F9 F8 5F 0B A9 F6 57 0C A9 F4 4F 0D A9 FD 43 02 91 57 D0 3B D5 F3 03 00 AA 00 20 "
-    "00 91 E8 16 40 F9";
+    "FF C3 03 D1 FD 7B 0A A9 F9 5B 00 F9 F8 5F 0C A9 F6 57 0D A9 F4 4F 0E A9 FD 83 02 91 58 D0 3B D5 F3 03 00 AA 00 20 00 91 08 17 40 F9 A8 83 1F F8 ? ? ? ? ? ? ? ? E0 03 13 AA";
 // Player::getPlayerGameType(): reads ActorGameTypeComponent from the ECS (-1 if absent); 5 (default) is resolved
 // through the Level's vtable slot 0x468. 0 survival, 1 creative, 2 adventure, 6 spectator.
 constexpr const char *PlayerGameType =
-    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA 00 20 00 91 ? ? ? ? 1F 14 00 71 01 01 00 54 E0 03 13 AA ? ? ? ? 08 "
-    "00 40 F9 01 35 42 F9 F3 0B 40 F9 FD 7B C2 A8 20 00 1F D6";
+    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA 00 20 00 91 ? ? ? ? 1F 14 00 71";
 // Returns the global block registry (the getter sits right before BlockLookupByName)
 constexpr const char *BlockRegistry = "? ? ? ? ? ? ? ? C0 03 5F D6 E2 03 1F 2A E3 03 1F 2A E4 03 1F 2A";
 // Looks up a BlockType by its full name (HashedString); old names like minecraft:grass resolve too
-constexpr const char *BlockLookupByName = "E2 03 1F 2A E3 03 1F 2A E4 03 1F 2A ? ? ? ? FF 03 02 D1 FD 7B 03 A9";
+constexpr const char *BlockLookupByName =
+    "E2 03 1F 2A E3 03 1F 2A E4 03 1F 2A ? ? ? ? FF 03 07 D1 FD 7B 17 A9";
 // BlockChangeContext constructor for a command-style change (w0 = source id; returned through x8)
 constexpr const char *BlockChangeContext =
     "29 00 80 52 1F A1 00 39 09 91 00 39 69 00 80 52 09 19 00 B9 49 00 80 52 1F E1 00 39 09 21 00 39 00 21 00 B9 C0 03 "
@@ -103,7 +102,7 @@ constexpr const char *BlockSourceSetBlock =
 // BlockState registry lookup: BlockState* f(const HashedString &name), reading the global name -> BlockState map.
 // BlockState+8 is the id that keys BlockType's state map (+0x1B0); BlockState+0x18 is its HashedString name.
 constexpr const char *BlockStateByName =
-    "FD 7B BF A9 FD 03 00 91 E1 03 00 AA ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? 00 1C 40 F9 FD 7B C1 A8 C0 03 5F D6";
+    "FD 7B BF A9 FD 03 00 91 E1 03 00 AA ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? 00 20 40 F9";
 
 // Player-direction placement: BlockType vtable slot 0x280, `const Block* getPlacementBlock(const Actor& by, const BlockPos&,
 // uchar face, const Vec3& click, int itemValue)`, called on the server thread by the block-item placement code.
@@ -124,13 +123,7 @@ constexpr const char *PlacementBarrel =
 constexpr uintptr_t PlacementBarrelOffset = 144;
 // DispenserBlock's override, shared by the dropper.
 constexpr const char *PlacementDispenser =
-    "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 00 E4 00 2F F3 03 00 AA E0 03 01 AA E1 03 02 AA ? ? ? ? F5 03 "
-    "00 2A E0 03 13 AA ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? ? F3 03 00 AA 89 DA 40 F9 ? ? ? ? ? ? ? ? 0B 01 80 52 "
-    "E8 03 0A AA 2C 11 40 F9 9F 01 01 EB 6C 31 9F 9A 08 31 89 9A 29 69 6C F8 ? ? ? ? 1F 01 0A EB ? ? ? ? ? ? ? ? 3F "
-    "00 09 EB ? ? ? ? A2 1E 00 12 E0 03 14 AA ? ? ? ? ? ? ? ? F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 88 CE "
-    "04 91 89 D6 44 39 08 01 40 79 08 41 09 2A ? ? ? ? E0 03 14 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 ? ? ? ? ? ? ? "
-    "? A2 1E 00 12 E1 03 03 2A 83 A2 07 91 ? ? ? ? ? ? ? ? E0 03 13 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F "
-    "D6 FD 7B BD A9 F5 0B 00 F9";
+    "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 00 E4 00 2F F3 03 00 AA E0 03 01 AA E1 03 02 AA ? ? ? ? F5 03 00 2A E0 03 13 AA ? ? ? ? 14 34 40 F9 ? ? ? ? ? ? ? ? 01 D9 45 F9 F3 03 00 AA 89 DA 40 F9 ? ? ? ? 8A C2 06 91 0B 01 80 52 E8 03 0A AA 2C 11 40 F9 9F 01 01 EB 6C 31 9F 9A 08 31 89 9A 29 69 6C F8 ? ? ? ? 1F 01 0A EB ? ? ? ? 09 11 40 F9 3F 00 09 EB ? ? ? ? A2 1E 00 12 E0 03 14 AA ? ? ? ? ? ? ? ? F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 88 0E 05 91 89 16 45 39 08 01 40 79 08 41 09 2A ? ? ? ? E0 03 14 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 ? ? ? ? 00 A1 00 91 A2 1E 00 12 E1 03 03 2A 83 A2 07 91 ? ? ? ? ? ? ? ? E0 03 13 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 FD 7B BD A9";
 
 // Textured hologram (experimental)
 // BlockTessellator::BlockTessellator(BlockSource*) — the object is kBlockTessellatorSize bytes
@@ -147,27 +140,33 @@ constexpr const char *MeshRender =
     "FF C3 07 D1 FD 7B 1A A9 FC DB 00 F9 F8 5F 1C A9 F6 57 1D A9 F4 4F 1E A9 FD 83 06 91 00 E4 00 6F 54 D0 3B D5 F5 43 01 91";
 // Code that loads the global material group (adrp + add at MaterialGroupRefAdrp) to create "entity_alphablend"
 constexpr const char *MaterialGroupRef =
-    "? ? ? ? ? ? ? ? A0 C3 00 D1 ? ? ? ? ? ? ? ? ? ? ? ? A8 03 01 D1 A1 C3 00 D1 ? ? ? ? BB 67 7C A9 ? ? ? ? 21 23 00 91 "
-    "20 00 80 52 ? ? ? ? 78 FE 40 F9";
-constexpr uintptr_t MaterialGroupRefAdrp = 0x10;
+    "E8 62 D3 F2 C8 DA F6 F2 A8 27 3C A9 28 02 80 52 A8 03 1D F8 28 00 80 52";
+constexpr uintptr_t MaterialGroupRefAdrp = 0x1C;
 // Tessellator::end(Tessellator&, mode, name, nameLen, flag) -> mce::Mesh through x8; "Untagged Tessellator Mesh" callers pass mode 0, flag 0
 constexpr const char *TessellatorEnd =
-    "FD 7B BB A9 FC 67 01 A9 F8 5F 02 A9 F6 57 03 A9 F4 4F 04 A9 FD 03 00 91 FF 03 0A D1 58 D0 3B D5";
+    "FD 7B BB A9 FC 67 01 A9 F8 5F 02 A9 F6 57 03 A9 F4 4F 04 A9 FD 03 00 91 FF 03 0A D1 58 D0 3B D5 F4 03 08 AA";
 // mce::Mesh::~Mesh()
 constexpr const char *MeshDtor = "FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 F3 03 00 AA ? ? ? ? 60 26 41 F9";
 // mce::Mesh::isValid() (has at least one draw range)
 constexpr const char *MeshValid = "09 A0 45 A9 08 01 09 CB 69 55 95 52 08 FD 42 D3 49 55 B5 72 08 7D 09 1B";
-// Builds a texture-variant holder (variant at +0x18, index at +0x30) by copying a variant through the game's own visitor
+// Builds a texture holder through x8 (variant at +0x10, index at +0x28).
 constexpr const char *TextureVariantWrap =
-    "FF 03 01 D1 FD 7B 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 43 00 91 55 D0 3B D5 F4 03 00 AA A8 16 40 F9 E8 07 00 F9 08 00 "
-    "80 12 76 18 40 B9 01 08 00 A9";
+    "FF 03 01 D1 FD 7B 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 43 00 91 55 D0 3B D5 F3 03 08 AA A8 16 40 F9 F4 03 13 AA E8 07 00 F9 08 00 80 12 56 18 40 B9";
+constexpr const char *LevelHitResult =
+    "00 E8 40 F9 C0 03 5F D6 00 E8 40 F9 ? ? ? ? FD 7B BD A9 F6 57 01 A9";
+constexpr const char *DimensionIdentity =
+    "FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 09 F4 41 F9 0A 00 40 F9 E8 03 03 AA";
+constexpr const char *PlayerInventoryIdentity =
+    "FF 43 01 D1 FD 7B 01 A9 F7 13 00 F9 F6 57 03 A9 F4 4F 04 A9 FD 43 00 91 55 D0 3B D5 F3 03 00 AA A8 16 40 F9 E8 07 00 F9 ? ? ? ? ? ? ? ? 00 70 40 F9";
+constexpr const char *InventorySetItem =
+    "08 00 40 F9 E3 03 1F 2A 04 39 40 F9 80 00 1F D6 FD 7B BA A9 FC 6F 01 A9 FA 67 02 A9 F8 5F 03 A9 F6 57 04 A9 F4 4F 05 A9 FD 03 00 91 FF 43 11 D1";
 }  // namespace sig
 
 namespace off {
-constexpr unsigned LevelRenderer_levelRendererPlayer = 0x430;
-constexpr unsigned LevelRendererPlayer_cameraPos = 0x620;          // Vec3, world position of the camera
-constexpr unsigned LevelRendererPlayer_selectionOverlayMat = 0x1028;  // MaterialPtr, translucent faces
-constexpr unsigned LevelRendererPlayer_selectionBoxMat = 0x1088;      // MaterialPtr, lines
+constexpr unsigned LevelRenderer_levelRendererPlayer = 0x440;
+constexpr unsigned LevelRendererPlayer_cameraPos = 0x628;          // Vec3, world position of the camera
+constexpr unsigned LevelRendererPlayer_selectionOverlayMat = 0x1030;  // MaterialPtr, translucent faces
+constexpr unsigned LevelRendererPlayer_selectionBoxMat = 0x1090;      // MaterialPtr, lines
 constexpr unsigned ScreenContext_colorHolder = 0x30;                // float[4] tint applied to meshes
 constexpr unsigned ScreenContext_tessellator = 0xB0;
 constexpr unsigned Tessellator_useTransform = 0x210;  // bool: Tessellator::vertex multiplies by the matrix below (26.60.4 0xac2aca0)
@@ -175,7 +174,7 @@ constexpr unsigned Tessellator_transform = 0x214;     // mat4, column-major, app
 constexpr unsigned Tessellator_postTransformOffset = 0x1CC;         // Vec3
 constexpr unsigned GameMode_player = 0x8;
 // ECS (EnTT): Actor+0x8 is its EntityContext {.., registry* at +0x8, entity id at +0x10}. Component pools are found
-// by FNV-1a(type name) in a dense map in the registry; see moveInputOf in easyplace.cpp (read at lib+0x10193c20).
+// by FNV-1a(type name) in a dense map in the registry; see moveInputOf in easyplace.cpp (read at lib+0xfaad060).
 constexpr unsigned Actor_entityContext = 0x8;
 constexpr uint32_t MoveInputComponent_hash = 0x018B1887;
 constexpr size_t MoveInputComponent_size = 100;  // starts with the input-state bitset (uint32 words)
@@ -193,18 +192,18 @@ constexpr unsigned Container_vtGetItem = 0x40;  // vtable byte offset: ItemStack
 constexpr unsigned Container_vtSetItem = 0x68;  // vtable byte offset: setItem(int slot, const ItemStack&); Inventory's is a thunk to setItemWithForceBalance
 constexpr size_t ItemStack_size = 0x98;
 constexpr unsigned ItemStack_item = 0x8;  // ItemStackBase: pointer to a holder whose first word is the Item*
-// Textured hologram (1.26.60.4, static RE; see knowledge note 10)
+// Textured hologram (Android arm64)
 constexpr unsigned LevelRenderer_clientInstance = 0x3D8;   // RenderLevel: ldr x22,[x0,#0x3d8]; it is ClientInstance (vtable slot 0x278 / BaseActorRenderContext ctor arg)
 constexpr unsigned LevelRenderer_atlasTexture = 0x1B8;     // TexturePtr "atlas.terrain" (written in the LevelRenderer ctor at lib+0xb7936f0)
-constexpr unsigned ClientInstance_blockTessellator = 0x618; // game-owned BlockTessellator(nullptr BlockSource), 0x47960 bytes
-constexpr unsigned ClientInstance_itemInHandRenderer = 0x640;
-constexpr unsigned ItemInHandRenderer_matOpaqueBlock = 0x1A0;       // MaterialPtr (16 bytes): "opaque_block"
-constexpr unsigned ItemInHandRenderer_matOpaqueBlockColor = 0x1B0;  // "opaque_block_color"
-constexpr unsigned ItemInHandRenderer_matAlphaBlock = 0x1C0;        // "entity_alphatest"
-constexpr unsigned ItemInHandRenderer_matBlendBlock = 0x1E0;        // "entity_alphablend"
-constexpr unsigned ItemInHandRenderer_matAlphaColoredBlock = 0x200; // "item_in_hand_entity_alphatest_color"
-constexpr unsigned ItemInHandRenderer_matAlphaOneSidedBlock = 0x220;        // "entity_alphatest_one_sided"
-constexpr unsigned ItemInHandRenderer_matAlphaOneSidedColoredBlock = 0x230; // "item_in_hand_entity_alphatest_one_sided_color"
+constexpr unsigned ClientInstance_blockTessellator = 0x628; // game-owned BlockTessellator(nullptr BlockSource), 0x47960 bytes
+constexpr unsigned ClientInstance_itemInHandRenderer = 0x650;
+constexpr unsigned ItemInHandRenderer_matOpaqueBlock = 0x58;       // MaterialPtr (16 bytes): "opaque_block"
+constexpr unsigned ItemInHandRenderer_matOpaqueBlockColor = 0x68;  // "opaque_block_color"
+constexpr unsigned ItemInHandRenderer_matAlphaBlock = 0x78;        // "entity_alphatest"
+constexpr unsigned ItemInHandRenderer_matBlendBlock = 0x98;        // "entity_alphablend"
+constexpr unsigned ItemInHandRenderer_matAlphaColoredBlock = 0xB8; // "item_in_hand_entity_alphatest_color"
+constexpr unsigned ItemInHandRenderer_matAlphaOneSidedBlock = 0xD8;        // "entity_alphatest_one_sided"
+constexpr unsigned ItemInHandRenderer_matAlphaOneSidedColoredBlock = 0xE8; // "item_in_hand_entity_alphatest_one_sided_color"
 constexpr unsigned Mesh_maxSize = 0x270;  // renderMeshImmediately keeps a Mesh in a 0x270-byte frame; reads fields up to +0x250
 }  // namespace off
 
@@ -223,17 +222,24 @@ struct BlockTypeRef {
   void *blockType;
   uint64_t extra;
 };
-// Minecraft's HashedString: FNV-1a 64 hash, the string, and a lookup cache pointer.
+// The borrowed-string alternative of the game's HashedString. The caller owns the
+// characters throughout the synchronous registry lookup.
 struct HashedString {
   uint64_t hash = 0;
-  std::string str;
+  const char *text;
+  size_t length;
+  uint64_t storagePadding = 0;
+  uint32_t alternative = 1;
+  uint32_t padding = 0;
   const HashedString *lastMatch = nullptr;
-  explicit HashedString(std::string s) : str(std::move(s)) {
+
+  explicit HashedString(std::string_view value) : text(value.data()), length(value.size()) {
     uint64_t h = 0xCBF29CE484222325ULL;
-    for (unsigned char c : str) h = (h * 0x100000001B3ULL) ^ c;
-    hash = str.empty() ? 0 : h;
+    for (unsigned char c : value) h = (h * 0x100000001B3ULL) ^ c;
+    hash = value.empty() ? 0 : h;
   }
 };
+static_assert(offsetof(HashedString, alternative) == 0x20 && sizeof(HashedString) == 0x30);
 
 using BuildBlockFn = bool (*)(void *gameMode, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag);
 using UseItemFn = bool (*)(void *gameMode, void *itemStack, uint32_t flag);
