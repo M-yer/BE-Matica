@@ -2,6 +2,7 @@
 
 #include "game.hpp"
 #include "game_identity.hpp"
+#include "game_capture.hpp"
 #include "hologram.hpp"
 #include "itemmap.hpp"
 #include "mesh.hpp"
@@ -870,6 +871,80 @@ Permutation permutationFor(void *block, uintptr_t type, const std::vector<Orient
   }
   out.data = data;
   out.index = index;
+  return out;
+}
+
+// Block -> states, the reverse of permutationFor: a Block knows its index in its type's permutation table (L.data), and the
+// type's state map says which bits of that index each state owns. Which states a type has is found by looking up each
+// candidate name (setStateKeys) in the game's registry and keeping the ones the type's map holds.
+std::mutex gKeysMu;
+std::vector<std::string> gStateKeys;
+
+struct StateValues {
+  int tagId = 0;                  // the game's tag type of the state's values: 1 byte, 2 short, 3 int, 8 string
+  std::vector<std::string> text;  // string states: the value of each ordinal
+};
+
+// BlockState::toTag(ordinal) gives the value as a Tag whose type id (vtable slot 0x30) says what kind of state it is.
+// Cached per state; the tags the game hands out are never freed, like in stringOrdinal.
+const StateValues &valuesOf(void *state, uint32_t count) {
+  static std::map<void *, StateValues> cache;
+  static std::mutex mu;
+  std::lock_guard lock(mu);
+  if (const auto it = cache.find(state); it != cache.end()) return it->second;
+  StateValues &out = cache[state];
+  uintptr_t vt = 0, fn = 0;
+  if (!readPtr(state, vt) || !vt || !readPtr(reinterpret_cast<void *>(vt + 0x10), fn) || !fn) return out;
+  for (uint32_t i = 0; i < count && i < 64; ++i) {
+    uintptr_t tag = untag(reinterpret_cast<StateToTagFn>(fn)(state, static_cast<int>(i)).p), tvt = 0, idFn = 0;
+    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn)
+      return out = {};
+    const int id = reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag));
+    if (i == 0) out.tagId = id;
+    if (id != out.tagId) return out = {};
+    if (id != 8) break;  // numbers: the ordinal is the value
+    out.text.push_back(*reinterpret_cast<const std::string *>(tag + 8));
+  }
+  if (out.tagId != 1 && out.tagId != 2 && out.tagId != 3 && out.tagId != 8) out = {};
+  return out;
+}
+
+struct TypeStates {
+  struct One {
+    std::string key;
+    StateDesc d;
+    const StateValues *values;
+  };
+  std::vector<One> states;
+  uint64_t combinations = 1;  // product of the values of every state found
+  size_t permutations = 0;    // what the type really has: equal when no state was missed
+};
+
+const TypeStates &typeStates(uintptr_t type, const StateLayout &L) {
+  static std::map<uintptr_t, TypeStates> cache;
+  static std::mutex mu;
+  std::lock_guard lock(mu);
+  if (const auto it = cache.find(type); it != cache.end()) return it->second;
+  TypeStates &out = cache[type];
+  uintptr_t begin = 0;
+  permTable(type, L.perms, begin, out.permutations);
+  std::vector<std::string> keys;
+  {
+    std::lock_guard keysLock(gKeysMu);
+    keys = gStateKeys;
+  }
+  std::unordered_set<uint64_t> seen;
+  for (const std::string &key : keys) {
+    void *state = stateByName(key);
+    uint64_t id = 0;
+    StateDesc d{};
+    if (!state || !safeRead(static_cast<char *>(state) + L.stateId, &id, 8) || !findState(type, id, d) || !seen.insert(id).second)
+      continue;
+    const StateValues &values = valuesOf(state, d.count);
+    if (!values.tagId || (values.tagId == 8 && values.text.size() != d.count)) continue;
+    out.states.push_back({key, d, &values});
+    out.combinations *= d.count;
+  }
   return out;
 }
 
@@ -1792,6 +1867,71 @@ const void *blockWithStates(const BlockState &bs, const View &view) {
     return base;
   }
   return reinterpret_cast<const void *>(perm.raw);
+}
+
+void setStateKeys(std::vector<std::string> keys) {
+  std::lock_guard lock(gKeysMu);
+  gStateKeys = std::move(keys);
+}
+
+bool statesOf(const void *block, nbt::Tag &states, bool *complete) {
+  const StateLayout &L = layout();
+  uintptr_t type = 0;
+  uint16_t data = 0;
+  if (!L.ok || !gStateByName || !block || !readPtr(static_cast<const char *>(block) + off::Block_blockType, type) ||
+      !safeRead(static_cast<const char *>(block) + L.data, &data, 2))
+    return false;
+  const TypeStates &ts = typeStates(type, L);
+  for (const auto &s : ts.states) {
+    const uint32_t value = (data & s.d.mask) >> (s.d.end + 1 - s.d.bits);
+    if (value >= s.d.count) continue;
+    nbt::Tag tag = s.values->tagId == 8 ? nbt::makeString(s.values->text[value])
+                                         : nbt::makeInt(s.values->tagId == 1 ? nbt::Type::Byte
+                                                        : s.values->tagId == 2 ? nbt::Type::Short
+                                                                               : nbt::Type::Int, value);
+    nbt::put(states, s.key, std::move(tag));
+  }
+  if (complete) *complete = ts.permutations > 0 && ts.combinations == ts.permutations;
+  return true;
+}
+
+namespace {
+// The local player: the ClientInstance (a LevelRenderer field) points at it. Class names are stripped since 1.26.70,
+// so it is the field holding an object that has a Level and a Dimension and isn't the ServerPlayer.
+void *localPlayer(const void *levelRenderer) {
+  static std::atomic<int> field{-1};
+  const void *client = nullptr;
+  if (!levelRenderer || !safeRead(static_cast<const char *>(levelRenderer) + off::LevelRenderer_clientInstance, &client, 8) || !client)
+    return nullptr;
+  auto isLocal = [](const void *p) {
+    return p && !isServerPlayer(p) && gLevel.find(p, 0x100, 0x400) >= 0 && gDimension.find(p, 0x100, 0x400) >= 0;
+  };
+  int f = field.load();
+  if (f < 0) {
+    for (unsigned off = 0; off < 0x1000 && f < 0; off += 8) {
+      void *p = nullptr;
+      if (safeRead(static_cast<const char *>(client) + off, &p, 8) && isLocal(p)) f = static_cast<int>(off);
+    }
+    if (f < 0) return nullptr;
+    field = f;
+  }
+  void *player = nullptr;
+  return safeRead(static_cast<const char *>(client) + f, &player, 8) && isLocal(player) ? player : nullptr;
+}
+}  // namespace
+
+bool inventoryCounts(const void *levelRenderer, std::map<std::string, size_t> &out) {
+  void *player = localPlayer(levelRenderer);
+  InventoryView view;
+  if (!player || !inventoryView(player, view)) return false;
+  out.clear();
+  for (int slot = 0; slot < 36; ++slot) {  // hotbar and main inventory
+    const void *stack = itemAt(view, slot);
+    uint8_t count = 0;
+    if (!stackHasItem(stack) || !safeRead(static_cast<const char *>(stack) + off::ItemStack_count, &count, 1) || count > 100) continue;
+    if (const std::string name = itemName(itemOf(stack)); !name.empty()) out[name] += count;
+  }
+  return true;
 }
 
 void setPrinter(bool on) { gPrinter = on; }

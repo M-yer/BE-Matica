@@ -1,4 +1,5 @@
 #include "blockmap.hpp"
+#include "capture.hpp"
 #include "easyplace.hpp"
 #include "help_text.hpp"
 #include "hologram.hpp"
@@ -20,16 +21,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <unordered_set>
 #include <vector>
 
 namespace bematica {
@@ -120,12 +125,19 @@ public:
       panel_.setProgress(built, total);
       std::lock_guard lock(mu_);
       autoLockLocked(built, total);
+      refreshMaterialsLocked();
+    });
+    hologram::setInventoryListener([this](const std::map<std::string, size_t> &items) {
+      std::lock_guard lock(mu_);
+      inventory_ = items, haveInventory_ = true;
+      refreshMaterialsLocked();
     });
     hologram::setVerifyListener([this](const verify::Counts &counts, size_t total) { panel_.setVerify(counts, total); });
     const auto surface = mm::getHudSurfaceSize();
     ctx.logger().info("BE-Matica: HUD surface {}x{}", surface.width, surface.height);
 
     loadSettings();
+    panel_.setScope(scopeVisible_);
     hologram::setOpacity(opacity_ / 100.0f);
     hologram::setOutlines(outlinesOn_);
     hologram::setFill(fillOn_);
@@ -212,6 +224,8 @@ public:
     if (worker.joinable()) worker.join();
     hologram::setProgressListener(nullptr);
     hologram::setVerifyListener(nullptr);
+    hologram::setInventoryListener(nullptr);
+    hologram::setSelection({}, {});
     hologram::setOriginListener(nullptr);
     hologram::setLookListener(nullptr);
     waila_.update({});
@@ -238,7 +252,7 @@ private:
       publishLocked();
       return;
     }
-    if (onSubstituteLocked(key, value)) return;
+    if (onSubstituteLocked(key, value) || onCaptureLocked(key, value)) return;
     if (key == "file") {
       // The launcher can send the chosen file again on its own; reloading would drop substitutions.
       if (value == loadedName_) return;
@@ -295,6 +309,12 @@ private:
       locked_ = value == "true" || value == "1";
       saveSettingsLocked();
       panel_.toast(locked_ ? "Placement locked" : "Placement unlocked");
+    } else if (key == "scope") {
+      scopeVisible_ = value == "visible";
+      panel_.setScope(scopeVisible_);
+      saveSettingsLocked();
+      refreshMaterialsLocked();
+      return;
     } else if (key == "autolock" || key == "remember") {
       (key == "autolock" ? autoLockOn_ : rememberOn_) = value == "true" || value == "1";
       saveSettingsLocked();
@@ -735,7 +755,7 @@ private:
     for (const auto &m : countMaterials(original_)) originalNames_.push_back(m.name);
     applySubsLocked();
     status_ = "Loaded " + name;
-    panel_.setContent(name.substr(0, name.rfind('.')), materials_);
+    panel_.setContent(name.substr(0, name.rfind('.')), unbuilt(materials_));
     view_ = view ? *view : View{};
     lastPct_ = -1;
     hologram::setView(view_);
@@ -766,7 +786,7 @@ private:
   // Shows the substituted structure in place: same origin and view, Easy Place and progress follow it.
   void resubLocked() {
     applySubsLocked();
-    panel_.setContent(loadedName_.substr(0, loadedName_.rfind('.')), materials_);
+    panel_.setContent(loadedName_.substr(0, loadedName_.rfind('.')), unbuilt(materials_));
     lastPct_ = -1;
     hologram::show(std::make_shared<const Structure>(loaded_), false);
     saveSettingsLocked();
@@ -783,6 +803,190 @@ private:
       if (m.name == to) now = m.count;
     ctx_->logger().info("BE-Matica: substitute {} -> {} ({} {} now)", from, to, now, to);
     panel_.toast(from + " \u2192 " + to);
+  }
+
+  // The list as it is before the hologram has checked the world: everything still to build.
+  static std::vector<Material> unbuilt(std::vector<Material> materials) {
+    for (auto &m : materials) m.missing = m.count;
+    return materials;
+  }
+
+  // The panel's block list with how much is missing in the world and in the player's inventory, for its scope.
+  void refreshMaterialsLocked() {
+    if (loadedName_.empty()) return;
+    auto mats = materialProgress(loaded_, origin_, view_, scopeVisible_, hologram::placedCells(),
+                                 haveInventory_ ? &inventory_ : nullptr);
+    for (auto &m : mats) m.was = wasLocked(m.name);
+    panel_.setMaterials(std::move(mats));
+  }
+
+  // --- Capture: a box of the world saved as a .mcstructure ---
+
+  std::optional<std::array<int, 3>> capturePointLocked(int k) const {
+    const auto &c = capCoord_[k];
+    if (!c[0] || !c[1] || !c[2]) return std::nullopt;
+    return std::array<int, 3>{*c[0], *c[1], *c[2]};
+  }
+
+  void syncSelectionLocked() { hologram::setSelection(capturePointLocked(0), capturePointLocked(1)); }
+
+  std::string selectionTextLocked() const {
+    const auto a = capturePointLocked(0), b = capturePointLocked(1);
+    if (!a || !b) return "Set point 1 and point 2 to select a box.";
+    const Box box = boxOf(*a, *b);
+    if (const std::string error = checkBox(box); !error.empty()) return error;
+    const auto size = box.size();
+    return "Selection " + std::to_string(size[0]) + " x " + std::to_string(size[1]) + " x " + std::to_string(size[2]) +
+           " = " + std::to_string(box.volume()) + " blocks";
+  }
+
+  // Keys: cap1_me / cap1_look / cap1_x|y|z (and cap2_...), cap_name, cap_go, cap_clear. Returns false if `key` isn't one.
+  bool onCaptureLocked(std::string_view key, std::string_view value) {
+    if (key == "cap_name") {
+      captureName_ = std::string(value);
+      return true;
+    }
+    if (key == "cap_go") {
+      startCaptureLocked();
+      return true;
+    }
+    if (key == "cap_clear") {
+      capCoord_ = {};
+      syncSelectionLocked();
+      status_ = selectionTextLocked();
+      publishLocked();
+      return true;
+    }
+    if (key.size() < 6 || key.substr(0, 3) != "cap" || (key[3] != '1' && key[3] != '2') || key[4] != '_') return false;
+    const int k = key[3] - '1';
+    const std::string_view what = key.substr(5);
+    if (what == "me" || what == "look") {
+      std::array<int, 3> cell{};
+      if (!(what == "me" ? hologram::playerCell(cell) : hologram::lookedCell(cell))) {
+        panel_.toast(what == "me" ? "Your position is not known yet" : "Aim at a block first (Show hologram must be on)");
+        return true;
+      }
+      for (int a = 0; a < 3; ++a) capCoord_[k][a] = cell[a];
+      syncSelectionLocked();
+      status_ = selectionTextLocked();
+      publishLocked();
+      return true;
+    }
+    if (what.size() != 1 || (what[0] != 'x' && what[0] != 'y' && what[0] != 'z')) return false;
+    // Typed coordinates apply once they are a whole number; half-typed text ("-") changes nothing, an empty box unsets it.
+    const std::string text(value);
+    char *end = nullptr;
+    const long v = std::strtol(text.c_str(), &end, 10);
+    auto &slot = capCoord_[k][what[0] - 'x'];
+    if (text.empty()) slot.reset();
+    else if (*end) return true;
+    else slot = static_cast<int>(v);
+    syncSelectionLocked();  // no page rebuild: it would reset the field being typed in
+    return true;
+  }
+
+  static std::string safeFileName(std::string name) {
+    for (const std::string ext : {".mcstructure", ".litematic"})
+      if (name.size() > ext.size() && name.compare(name.size() - ext.size(), ext.size(), ext) == 0) name.resize(name.size() - ext.size());
+    for (char &c : name)
+      if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') c = c == ' ' ? '_' : '-';
+    return name.empty() ? "capture" : name;
+  }
+
+  void startCaptureLocked() {
+    const auto a = capturePointLocked(0), b = capturePointLocked(1);
+    if (capturing_) return panel_.toast("A capture is already running");
+    if (!a || !b) return panel_.toast("Set point 1 and point 2 first");
+    const Box box = boxOf(*a, *b);
+    if (const std::string error = checkBox(box); !error.empty()) {
+      status_ = error;
+      publishLocked();
+      return panel_.toast(error);
+    }
+    if (!hologramOk_ || !hologram::inWorld()) return panel_.toast("Join a world first");
+    capturing_ = true;
+    status_ = "Capturing " + std::to_string(box.volume()) + " blocks...";
+    publishLocked();
+    std::thread([this, box, name = safeFileName(captureName_)] {
+      // The state names to look for come from the Bedrock block table; reading it takes a moment, so not on the game thread.
+      const auto &blocks = BlockMap::bedrockBlocks();
+      std::vector<std::string> keys;
+      for (const auto &b : blocks)
+        for (const auto &k : b.states.keys)
+          if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(k);
+      easyplace::setStateKeys(std::move(keys));
+      const int32_t version = blocks.empty() ? 0 : blocks.front().version;
+      const bool started = hologram::startCapture(
+          box, [this](size_t done, size_t total) { panel_.toast("Capturing " + std::to_string(done * 100 / total) + "%"); },
+          [this, name, version](hologram::CaptureOutcome &&out) {
+            // Saving writes megabytes: not on the render thread.
+            std::thread([this, name, version, out = std::move(out)]() mutable { finishCapture(name, version, std::move(out)); }).detach();
+          });
+      if (!started) {
+        std::lock_guard lock(mu_);
+        capturing_ = false;
+        status_ = "Capture could not start (the world hook is not ready)";
+        publishLocked();
+      }
+    }).detach();
+  }
+
+  void finishCapture(const std::string &name, int32_t version, hologram::CaptureOutcome &&out) {
+    std::string result;
+    if (!out.ok) {
+      result = out.error;
+    } else {
+      for (auto &bs : out.structure.palette) bs.version = version;
+      // Never overwrite an earlier capture: a taken name gets a number.
+      fs::path file = structuresDir_ / (name + ".mcstructure");
+      std::error_code ec;
+      for (int n = 2; fs::exists(file, ec); ++n) file = structuresDir_ / (name + "_" + std::to_string(n) + ".mcstructure");
+      const auto bytes = saveMcstructure(out.structure);
+      std::ofstream stream(file, std::ios::binary);
+      if (!stream.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size())))
+        result = "Could not save " + file.filename().string();
+      else
+        result = "Captured " + sizeText(out.structure) + " to " + file.filename().string() + (out.note.empty() ? "" : ". " + out.note);
+    }
+    std::lock_guard lock(mu_);
+    capturing_ = false;
+    scanLocked();
+    status_ = result;
+    ctx_->logger().info("BE-Matica capture: {}", result);
+    panel_.toast(out.ok ? "Capture saved" : "Capture failed");
+    publishLocked();
+  }
+
+  void addCaptureNodesLocked(mm::ConfigSchemaBuilder &schema) {
+    using N = mm::ConfigNodeV2;
+    using T = mm::ConfigControlTypeV2;
+    schema.node(N{.id = "cap_help", .category = "capture", .title = "Save part of the world as a structure",
+                  .description = "Set two corners, then Capture. Aim at a block and use Looked-at block, or stand "
+                                 "there and use My position. Show hologram must be on to see the box and to use the "
+                                 "looked-at block. Chests' contents, entities and waterlogging are not saved.",
+                  .type = T::Info});
+    for (int k = 0; k < 2; ++k) {
+      const std::string id = "cap" + std::to_string(k + 1), section = "Point " + std::to_string(k + 1);
+      schema.node(N{.id = id + "_me", .key = id + "_me", .category = "capture", .title = "Use my position",
+                    .section = section, .type = T::Button});
+      schema.node(N{.id = id + "_look", .key = id + "_look", .category = "capture", .title = "Use looked-at block",
+                    .section = section, .type = T::Button});
+      for (int a = 0; a < 3; ++a) {
+        const std::string axis(1, "XYZ"[a]), key = id + "_" + static_cast<char>('x' + a);
+        schema.node(N{.id = key, .key = key, .category = "capture", .title = axis, .section = section, .type = T::Text,
+                      .currentValue = capCoord_[k][a] ? std::to_string(*capCoord_[k][a]) : "", .hasCurrentValue = true,
+                      .placeholder = "0", .maxLength = 9});
+      }
+    }
+    schema.node(N{.id = "cap_name", .key = "cap_name", .category = "capture", .title = "File name",
+                  .description = "Saved in the structures folder as <name>.mcstructure; an existing file is never overwritten.",
+                  .section = "Save", .type = T::Text, .currentValue = captureName_, .hasCurrentValue = true,
+                  .placeholder = "capture", .maxLength = 40});
+    schema.node(N{.id = "cap_go", .key = "cap_go", .category = "capture", .title = "Capture", .section = "Save",
+                  .type = T::Button, .disabled = capturing_});
+    schema.node(N{.id = "cap_clear", .key = "cap_clear", .category = "capture", .title = "Clear selection",
+                  .section = "Save", .type = T::Button});
+    schema.node(N{.id = "cap_status", .category = "capture", .title = selectionTextLocked(), .section = "Save", .type = T::Info});
   }
 
   // The original blocks that now show as `name`, e.g. "smooth_stone" for a cobblestone that replaced it.
@@ -840,6 +1044,7 @@ private:
       if (hologramOk_) schema.category("place", "Placement & Layers");
       schema.category("materials", "Materials");
     }
+    if (hologramOk_) schema.category("capture", "Capture");
     schema.category("settings", "Settings");
     schema.category("help", "Help");
 
@@ -960,6 +1165,7 @@ private:
                       .section = "Materials", .type = T::Info});
     }
 
+    if (hologramOk_) addCaptureNodesLocked(schema);
     addSettingsNodesLocked(schema);
     addHelpNodes(schema);
 
@@ -1036,6 +1242,7 @@ private:
       else if (key == "mirror") savedView_.mirror = value == "1";
       else if (key == "layers") savedView_.layers = static_cast<View::Layers>(std::clamp(std::atoi(value.c_str()), 0, 2));
       else if (key == "layer") savedView_.layer = std::max(0, std::atoi(value.c_str()));
+      else if (key == "scope") scopeVisible_ = value == "1";
       else if (key == "locked") locked_ = value == "1";
       else if (key == "autolock") autoLockOn_ = value == "1";
       else if (key == "autolock_pct") autoLockPct_ = std::clamp(std::atoi(value.c_str()), 1, 100);
@@ -1059,7 +1266,7 @@ private:
                                   << "\nverify_fill=" << verify_.fillOpacity << "\nverify_outline=" << verify_.outlineOpacity << "\n"
                                   << "structure=" << loadedName_ << "\norigin=" << origin_[0] << ',' << origin_[1] << ','
                                   << origin_[2] << "\nrotation=" << view_.rotation << "\nmirror=" << view_.mirror
-                                  << "\nlayers=" << static_cast<int>(view_.layers) << "\nlayer=" << view_.layer
+                                  << "\nlayers=" << static_cast<int>(view_.layers) << "\nlayer=" << view_.layer << "\nscope=" << scopeVisible_
                                   << "\nlocked=" << locked_ << "\nautolock=" << autoLockOn_
                                   << "\nautolock_pct=" << autoLockPct_ << "\nremember=" << rememberOn_
                                   << "\nlookat=" << lookOn_ << "\nhelplang=" << helpLang_ << "\nsubs=";
@@ -1123,6 +1330,12 @@ private:
   std::vector<std::string> originalNames_;  // block names in original_, for "Substituted for ..."
   std::string loadedName_;
   std::vector<Material> materials_;
+  bool scopeVisible_ = false;  // the panel's list counts the shown layers only
+  std::map<std::string, size_t> inventory_;  // item name -> count, from the render hook
+  bool haveInventory_ = false;
+  std::array<std::array<std::optional<int>, 3>, 2> capCoord_{};  // the two selection corners, as typed or taken from the world
+  std::string captureName_ = "capture";
+  bool capturing_ = false;
 };
 
 }  // namespace bematica

@@ -1,9 +1,12 @@
 #pragma once
 
 #include "mesh.hpp"
+#include "nbt.hpp"
 
 #include <functional>
+#include <map>
 #include <string>
+#include <vector>
 
 namespace pl::log {
 class Logger;
@@ -37,6 +40,15 @@ bool inLocalWorld();
 // The game's Block for `bs` with its states (turned with `view`), or its default state when those can't be applied;
 // null before Easy Place's hooks are installed or for unknown blocks. Any thread.
 const void *blockWithStates(const BlockState &bs, const View &view);
+// Capture: the state names to look for when reading a world Block (see statesOf), e.g. every key of the Bedrock block table.
+void setStateKeys(std::vector<std::string> keys);
+// Adds the states of a world Block (as BlockSource::getBlock returns it) to the compound `states`. False when the layout
+// of Block / BlockType could not be calibrated (no states are added). `complete` (optional) is false when the type has
+// states that none of the state keys named. Render or game thread.
+bool statesOf(const void *block, nbt::Tag &states, bool *complete = nullptr);
+// Item name ("minecraft:cobblestone") -> count over the local player's inventory slots; false when the player or inventory
+// can't be found. `levelRenderer` is the LevelRenderer the world render hook gets.
+bool inventoryCounts(const void *levelRenderer, std::map<std::string, size_t> &out);
 void captureHeldOnce(std::function<void(const std::string &)> done);
 
 }  // namespace bematica::easyplace
