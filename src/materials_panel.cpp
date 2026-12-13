@@ -217,7 +217,8 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
     const int action = e.action & 0xff;
     if (activePointer_ < 0) {
       // On menus the panel is not drawn, so it must not take taps (it swallowed the worlds list's "build test" row).
-      if (!hologram::inWorld()) return false;
+      // Without the world hook the panel is drawn everywhere, so it takes its taps everywhere too.
+      if (hologram::installed() && !hologram::inWorld()) return false;
       const bool onButton = onButtonLocked(e.x, e.y);
       if ((action == kDown || action == kPointerDown) && (onButton || insideLocked(e.x, e.y))) {
         activePointer_ = e.pointerId;
@@ -460,6 +461,7 @@ void MaterialsPanel::redrawLocked() {
         };
         arrow(dx + c + gap, yy, Icon::ArrowUp, "forward");
         arrow(dx, yy + c + gap, Icon::ArrowLeft, "left");
+        button(dx + c + gap, yy + c + gap, c, c, "Here", "move", "", false);  // brings the hologram to the player
         arrow(dx + (c + gap) * 2, yy + c + gap, Icon::ArrowRight, "right");
         arrow(dx + c + gap, yy + (c + gap) * 2, Icon::ArrowDown, "back");
         const float yx = dx + (c + gap) * 2 + c + split;

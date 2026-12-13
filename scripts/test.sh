@@ -15,6 +15,7 @@ CORE=(src/nbt.cpp src/mcstructure.cpp src/library.cpp src/mesh.cpp src/gzip.cpp 
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tests/library_test.cpp -lz -o build/host-tests/library_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" tests/itemmap_test.cpp -o build/host-tests/itemmap_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" src/skin_core.cpp tests/skin_test.cpp -o build/host-tests/skin_test
+"${CXX:-c++}" "${CXXFLAGS[@]}" tests/identity_test.cpp -o build/host-tests/identity_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" tests/help_test.cpp -o build/host-tests/help_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" src/verify.cpp tests/verify_test.cpp -o build/host-tests/verify_test
 build/host-tests/substitute_test
@@ -26,6 +27,7 @@ build/host-tests/orient_test
 build/host-tests/itemmap_test
 build/host-tests/skin_test
 build/host-tests/help_test
+build/host-tests/identity_test
 build/host-tests/verify_test
 build/host-tests/litematic_test tests/data/litematic
 

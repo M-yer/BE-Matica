@@ -105,4 +105,7 @@ Snapshot snapshot();
 // True while the game is drawing a world (the RenderLevel hook ran in the last half second); false on menus.
 bool inWorld();
 
+// False when this game version isn't supported: then inWorld() can't tell a world from a menu and is always false.
+bool installed();
+
 }  // namespace bematica::hologram

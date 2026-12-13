@@ -35,6 +35,19 @@ std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs, std::vec
   return files;
 }
 
+namespace {
+// Free memory in bytes, 0 when unknown.
+std::uintmax_t availableMemory() {
+  std::ifstream in("/proc/meminfo");
+  std::string key, unit;
+  for (std::uintmax_t kb; in >> key >> kb;) {
+    if (key == "MemAvailable:") return kb << 10;
+    std::getline(in, unit);
+  }
+  return 0;
+}
+}  // namespace
+
 bool loadStructureFile(const fs::path &file, Structure &out, std::string &error) {
   constexpr std::uintmax_t kMaxFileSize = 500u << 20;
   std::error_code ec;
@@ -45,6 +58,11 @@ bool loadStructureFile(const fs::path &file, Structure &out, std::string &error)
   }
   if (size > kMaxFileSize) {
     error = "file larger than 500 MB";
+    return false;
+  }
+  // Reading needs the file plus the parsed blocks in memory. Android kills the game rather than failing an allocation.
+  if (const auto available = availableMemory(); available && size > available / 3) {
+    error = "not enough free memory for this file (" + std::to_string(size >> 20) + " MB). Close other apps or use a smaller one";
     return false;
   }
   std::ifstream in(file, std::ios::binary);

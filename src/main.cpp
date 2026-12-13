@@ -349,9 +349,11 @@ private:
       hologram::setOrigin(origin_);
       return;
     } else if (key == "move") {
+      if (!hologramOk_) return panel_.toast("The hologram doesn't support this Minecraft version yet");
       if (locked_) return panel_.toast("Placement is locked");
       hologram::moveToPlayer();
       status_ = "Hologram moved to you";
+      panel_.toast(status_);
     } else if (onPlacementLocked(key, value)) {
       return;  // hologram-only change; the page stays as it is
     } else if (key == "lookat") {

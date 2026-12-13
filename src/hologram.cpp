@@ -220,10 +220,14 @@ bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType,
   static int levelField = -1;
   void *level = gLevel.field(levelRenderer, levelField);
   if (!level) {
+    static game::Retry retry(250, 4000);
+    const int64_t now = game::steadyMs();
+    if (!retry.due(now)) return false;
     levelField = gLevel.find(levelRenderer, 0, 0x1000);
     level = gLevel.field(levelRenderer, levelField);
+    if (!level) return retry.failed(now), false;
+    retry.succeeded();
   }
-  if (!level) return false;
   const char *hr = static_cast<const char *>(reinterpret_cast<GetHitResultFn>(gLevel.function)(level));
   Vec3f d{};
   if (!hr || !safeRead(hr + off::HitResult_rayStart, &eye, sizeof(eye)) || !safeRead(hr + off::HitResult_rayDir, &d, sizeof(d)) ||
@@ -241,13 +245,18 @@ void *blockSource(const char *levelRenderer) {
   const char *player = nullptr;
   safeRead(levelRenderer + off::LevelRenderer_levelRendererPlayer, &player, sizeof(player));
   if (void *source = gSource.field(onPlayer ? player : levelRenderer, offset)) return source;
+  static game::Retry retry(250, 4000);
+  const int64_t now = game::steadyMs();
+  if (!retry.due(now)) return nullptr;
   for (const char *owner : {levelRenderer, player}) {
     offset = gSource.find(owner, 0, 0x1000);
     if (offset >= 0) {
       onPlayer = owner == player;
+      retry.succeeded();
       return gSource.field(owner, offset);
     }
   }
+  retry.failed(now);
   return nullptr;
 }
 
@@ -343,7 +352,7 @@ verify::Cell cellState(void *source, const Structure &s, std::array<int, 3> worl
 void refreshPlaced(const char *levelRenderer, const Structure &s) {
   using Clock = std::chrono::steady_clock;
   using verify::Cell;
-  static Clock::time_point nextSweep, lastRebuild;
+  static Clock::time_point nextSweep, nextRebuild, nextReport;
   static bool dirty = false;  // the hidden set or markers changed, the mesh is stale
   static verify::Counts lastCounts;
   static size_t lastBuilt = SIZE_MAX, lastTotal = SIZE_MAX;
@@ -411,14 +420,19 @@ void refreshPlaced(const char *levelRenderer, const Structure &s) {
       dirty |= shown(d.from) || shown(d.to);
     }
     // The scan changes things in bulk, so its changes wait for a quarter second; a placement shows at once.
-    if (dirty && (!pending.empty() || Clock::now() - lastRebuild >= std::chrono::milliseconds(250))) {
+    // Big structures take long to rebuild, so they wait longer: at most a tenth of the time goes into it.
+    if (const auto start = Clock::now(); dirty && (!pending.empty() || start >= nextRebuild)) {
       rebuildLocked();
-      dirty = false, lastRebuild = Clock::now();
+      const auto end = Clock::now();
+      dirty = false, nextRebuild = end + std::max<Clock::duration>(std::chrono::milliseconds(250), (end - start) * 9);
     }
     counts = gScan.counts(), total = gTotal;
     built = counts.correct + (gVerify.on && gVerify.wrongOrientation ? 0 : counts.wrongState);
     progress = gProgress, verifyListener = gVerifyListener;
   }
+  // Each report walks the whole structure and redraws the panel, and while chunks load the counts change every frame.
+  if (pending.empty() && Clock::now() < nextReport) return;
+  nextReport = Clock::now() + std::chrono::milliseconds(250);
   if (progress && (built != lastBuilt || total != lastTotal)) progress(built, total);
   if (verifyListener && (!(counts == lastCounts) || total != lastTotal)) verifyListener(counts, total);
   lastBuilt = built, lastTotal = total, lastCounts = counts;
@@ -730,6 +744,7 @@ void pollInventory(const char *levelRenderer) {
   static int64_t lastMs = 0;
   static std::map<std::string, size_t> last;
   static bool reported = false;
+  static game::Retry retry(1000, 30000);
   std::function<void(const std::map<std::string, size_t> &)> listener;
   {
     std::lock_guard lock(gMu);
@@ -739,11 +754,13 @@ void pollInventory(const char *levelRenderer) {
     reported = false;
     return;
   }
-  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-  if (reported && now - lastMs < 1000) return;
+  const int64_t now = game::steadyMs();
+  if (now - lastMs < 1000 || !retry.due(now)) return;
   lastMs = now;
   std::map<std::string, size_t> items;
-  if (!easyplace::inventoryCounts(levelRenderer, items) || (reported && items == last)) return;
+  if (!easyplace::inventoryCounts(levelRenderer, items)) return retry.failed(now);
+  retry.succeeded();
+  if (reported && items == last) return;
   last = items, reported = true;
   listener(items);
 }
@@ -996,12 +1013,13 @@ bool install(pl::log::Logger &log, std::string &error) {
   struct Want {
     const char *name, *sig;
     void **out;
+    bool optional = false;  // the hologram still works without it
   };
   void *renderLevel = nullptr;
   void *origSlot = nullptr;
   const Want wants[] = {
-      {"LevelHitResult", sig::LevelHitResult, &gLevel.function},
-      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function},
+      {"LevelHitResult", sig::LevelHitResult, &gLevel.function, true},           // aiming at ghosts, the looked-at block
+      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function, true},  // seeing which blocks are built
       {"RenderLevel", sig::RenderLevel, &renderLevel},
       {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin)},
       {"TessellatorColor", sig::TessellatorColor, reinterpret_cast<void **>(&gColor)},
@@ -1023,6 +1041,10 @@ bool install(pl::log::Logger &log, std::string &error) {
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
     const uintptr_t addr = it == found.end() ? 0 : it->second;
+    if (!addr && w.optional) {
+      log.warn("BE-Matica: {} not found on this game version, going on without it", w.name);
+      continue;
+    }
     if (!addr) {
       error = std::string("game function not found: ") + w.name;
       return false;
@@ -1179,6 +1201,8 @@ bool startCapture(const Box &box, std::function<void(size_t, size_t)> progress, 
   gJob = std::make_shared<CaptureJob>(CaptureJob{Capture(box), std::move(progress), std::move(done)});
   return true;
 }
+
+bool installed() { return gRenderLevelOrig.load(std::memory_order_acquire) != nullptr; }
 
 bool inWorld() {
   const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

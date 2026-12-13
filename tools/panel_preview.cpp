@@ -281,4 +281,5 @@ int main(int argc, char **argv) {
 // The real one lives in hologram.cpp (RenderLevel hook); the preview is always "in a world".
 namespace bematica::hologram {
 bool inWorld() { return true; }
+bool installed() { return true; }
 }  // namespace bematica::hologram
