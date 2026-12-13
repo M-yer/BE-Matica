@@ -38,6 +38,8 @@
 #include <unordered_set>
 #include <vector>
 
+#define BEMATICA_GAME "1.26.70"  // keep in step with game.hpp
+
 namespace bematica {
 
 namespace fs = std::filesystem;
@@ -121,7 +123,10 @@ public:
              .registerModule();
     if (!ok) ctx.logger().warn("BE-Matica: look-at module registration failed");
     waila_.init(kLookModule);
-    panel_.init(kControlsModule, ctx.id(), [this](std::string_view key, std::string_view value) { onSetting(key, value); });
+    panel_.init(kControlsModule, ctx.id(), [this](std::string_view key, std::string_view value) {
+      if (std::lock_guard lock(mu_); !unsupported_.empty()) return panel_.toast(unsupported_);  // not silently dead buttons
+      onSetting(key, value);
+    });
     hologram::setProgressListener([this](size_t built, size_t total) {
       panel_.setProgress(built, total);
       std::lock_guard lock(mu_);
@@ -202,7 +207,9 @@ public:
       std::lock_guard lock(mu_);
       hologramOk_ = ok;
       if (!ok) {
-        status_ = "Hologram unavailable: " + error;
+        unsupported_ = "This BE-Matica needs Minecraft " BEMATICA_GAME;
+        status_ = "The hologram can't start: this BE-Matica is made for Minecraft " BEMATICA_GAME
+                  ". On Minecraft 1.26.66 use BE-Matica v0.1.3 beta 4 instead. (" + error + ")";
         ctx_->logger().warn("BE-Matica: {}", status_);
       }
       publishLocked();
@@ -349,7 +356,6 @@ private:
       hologram::setOrigin(origin_);
       return;
     } else if (key == "move") {
-      if (!hologramOk_) return panel_.toast("The hologram doesn't support this Minecraft version yet");
       if (locked_) return panel_.toast("Placement is locked");
       hologram::moveToPlayer();
       status_ = "Hologram moved to you";
@@ -1335,6 +1341,7 @@ private:
   LookCard waila_;
   bool lookOn_ = true;
   std::string helpLang_ = "auto";  // auto | en | es | pt
+  std::string unsupported_;  // set when this Minecraft version has no hologram: the panel says so on every tap
   bool hologramOk_ = false, hologramOn_ = true, texturedOn_ = false, printerOn_ = false, printerServersOn_ = false, outlinesOn_ = true, fillOn_ = true;
   bool easyPlaceOk_ = false, easyPlaceOn_ = false, airPlaceOn_ = true, autoSelectOn_ = true;
   int opacity_ = 45;

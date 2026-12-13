@@ -180,3 +180,17 @@ Limitations: entities, container contents, waterlogging (layer 1; flowing/source
 - Verified: `bash scripts/test.sh` pass, `./agent-build.sh` packs release/BE-Matica.levipack, `scripts/preview.sh` now also writes build/preview/*_ore.png (checked move/blocks/toast: readable).
 - Not done: phone test. Next: install the levipack, Settings > Panel style > Ore UI, open the control panel (Move tab, Blocks tab/material list) and check colours, active tab, text readability; also switch to Minecraft and Flat and back, restart the game and confirm the choice persists.
 - Known preview gap (pre-existing): panel_preview's `_sub` tap finds no control, so substitute*.png shows the list, not the substitute screen.
+
+## 2026-12-13 Discord bugs (branch night/discord-bugs, not released, NOT phone-tested)
+Evidence: sigscan of game.hpp: on 1.26.70.3 all match once; on 1.26.66.1 RenderLevel(+Tail), BlockLookupByName and LevelHitResult match 0 times.
+So v0.2.0-beta.1 on 1.26.66 has no hologram: hologramOk_ false hides "Move hologram to me" (main.cpp publishLocked) and inWorld() is never true, so
+materials_panel.cpp onTouch dropped every tap. Very likely what Hitman hit; not proven, the reporter's Minecraft version is unknown.
+- Taps: panel takes them when the hook isn't installed; each tap then says which Minecraft is needed. Settings page names v0.1.3 beta 4 for 1.26.66.
+- LevelHitResult and BlockSourceSetBlock are optional now (aiming / built-block detection off instead of no hologram at all).
+- "Here" button in the middle of the Move pad = Move hologram to me, with a toast.
+- FPS: pollInventory's 1 s throttle only counted after a first success, so a failing player lookup rescanned ClientInstance on EVERY frame (thousands of
+  process_vm_readv calls). Now 1 s minimum and 1->30 s backoff; blockSource/aimRay searches back off 250 ms->4 s; find() reads fields in one call and skips
+  non-pointers; mesh rebuild max ~10% of time; progress reports max 4/s. tests/identity_test.cpp: 6 tries a minute instead of ~3600. FPS on a phone not measured.
+- 500 MB cap (f2f5960) is in this branch; files needing more than a third of free memory are refused with a message.
+Phone checks: 1) 1.26.70: every panel button reacts, taps don't reach the game. 2) "Here" moves the hologram. 3) server with Show hologram off, then on with a big
+build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version message. 5) load a large file: message, no crash.
