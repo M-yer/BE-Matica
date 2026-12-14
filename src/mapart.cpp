@@ -130,8 +130,16 @@ bool generate(const Image &im, const Options &o, Result &result, std::string &er
   if (im.w <= 0 || im.h <= 0 || uint64_t(im.w) * im.h * 4 != im.rgba.size()) return fail("Invalid RGBA image");
   if (o.mapsX < 1 || o.mapsX > 4 || o.mapsZ < 1 || o.mapsZ > 4) return fail("Choose 1 to 4 maps per axis");
   const int w = o.mapsX * 128, h = o.mapsZ * 128, north = o.staircase ? 1 : 0;
-  // Keep generated map art under 32 MiB so the phone loads it quickly. Reserve room for NBT/palette and both dense layers.
-  const int levels = o.staircase ? std::min(64, ((32 << 20) - (64 << 10)) / (8 * w * (h + north))) : 1;
+  // Scale staircase height budget with free memory so the generated .mcstructure reloads safely under library.cpp's guard.
+  size_t budget = o.maxFileBytes;
+  if (!budget) {
+    const auto avail = availableMemory();
+    budget = avail ? std::clamp<size_t>(static_cast<size_t>(avail / 6), 8u << 20, 128u << 20) : (64u << 20);
+  }
+  budget = std::min<size_t>(budget, static_cast<size_t>(kMaxStructureFileSize));
+  const uint64_t bytesPerLevel = 8ULL * w * (h + north);
+  const size_t usable = budget > (64u << 10) ? budget - (64u << 10) : 0;
+  const int levels = o.staircase ? std::clamp<int>(static_cast<int>(usable / bytesPerLevel), 1, 64) : 1;
   Result next;
   auto &s = next.structure;
   std::vector<Shade> shades;

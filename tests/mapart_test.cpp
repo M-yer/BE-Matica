@@ -138,14 +138,28 @@ int main() {
   solidAndCrop();
   gradient();
   staircase();
-  // The largest staircase must also pass the normal structure-list file size limit.
+  // The largest staircase must stay within the memory-aware budget and reload cleanly.
   Options big;
   big.mapsX = big.mapsZ = 4;
   big.staircase = true;
   auto largest = run(image(1, 1, 255), big);
   auto bytes = saveMcstructure(largest.structure);
-  assert(bytes.size() <= (32u << 20));
+  assert(bytes.size() <= (128u << 20));
   assert(largest.structure.size[0] == 512 && largest.structure.size[2] == 513);
+  {
+    Structure reloaded;
+    std::string err;
+    assert(loadMcstructure(bytes, reloaded, err));
+    assert(reloaded.size == largest.structure.size);
+  }
+  // Low-RAM budget caps staircase height and never collapses to 0 levels.
+  big.maxFileBytes = 16u << 20;
+  auto capped = run(image(1, 1, 255), big);
+  assert(saveMcstructure(capped.structure).size() <= (16u << 20));
+  assert(capped.structure.size[1] >= 1 && capped.structure.size[1] <= 8);
+  big.maxFileBytes = 1024;
+  auto tiny = run(image(1, 1, 255), big);
+  assert(tiny.structure.size[1] == 1);
   Options o;
   o.mapsX = o.mapsZ = 2;
   o.staircase = true;

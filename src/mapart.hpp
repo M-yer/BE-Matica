@@ -13,6 +13,8 @@ struct Options {
   Dither dither = Dither::Stucki;
   // -1 disables this color, 0 uses its default block, 1 uses its alternative.
   std::array<int, std::size(colors)> choices{};
+  // Max .mcstructure size in bytes for staircase height budgeting (0 = auto from availableMemory(), capped at 128 MiB).
+  size_t maxFileBytes = 0;
 };
 struct Result {
   Structure structure;
