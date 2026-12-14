@@ -1476,7 +1476,8 @@ struct Paste {
   int set = 0, same = 0, failed = 0, stateErrors = 0;
   bool active = false;
 };
-Paste gPaste;  // server thread only
+Paste gPaste;                  // server thread only
+detail::PasteRecheck gPasteRecheck;  // server thread only: post-sync client progress recheck
 constexpr int kPastePerTick = 512;
 
 void pasteOne(void *source, const Cell &cell) {
@@ -1503,6 +1504,7 @@ void pasteOne(void *source, const Cell &cell) {
   const BlockPos pos{cell[0], cell[1], cell[2]};
   if (reinterpret_cast<uintptr_t>(gGetBlock(source, pos)) == raw) {
     ++gPaste.same;
+    gPasteRecheck.record(packWorld(cell[0], cell[1], cell[2]));
     return;
   }
   uintptr_t vtable = 0, slot = 0;
@@ -1514,7 +1516,9 @@ void pasteOne(void *source, const Cell &cell) {
   const BlockChangeContext ctx = gMakeCtx(0);
   if (reinterpret_cast<SetBlockFn>(slot)(source, &pos, reinterpret_cast<void *>(raw), 3, nullptr, &ctx)) {
     ++gPaste.set;
-    hologram::checkPlaced(cell[0], cell[1], cell[2]);
+    // Defer checkPlaced until after paste + server->client sync so the client BlockSource sees the new block
+    // instead of racing air (and without triggering per-frame full mesh rebuilds during paste).
+    gPasteRecheck.record(packWorld(cell[0], cell[1], cell[2]));
   } else {
     ++gPaste.failed;
   }
@@ -1531,10 +1535,20 @@ void runPaste(void *serverPlayer) {
     gPaste.size = viewSize(*gPaste.h.structure, gPaste.h.view);
     gPaste.total = static_cast<int64_t>(gPaste.size[0]) * gPaste.size[1] * gPaste.size[2];
     gPaste.active = true;
+    gPasteRecheck.start(gPaste.h.structure.get(), gPaste.h.origin, gPaste.h.view);
     trace("EasyPlace: paste {} cells at {} {} {}", gPaste.total, gPaste.h.origin[0], gPaste.h.origin[1], gPaste.h.origin[2]);
     say("Pasting...");
   }
-  if (!gPaste.active) return;
+  if (!gPaste.active) {
+    if (gPasteRecheck.active()) {
+      const hologram::Snapshot snap = hologram::snapshot();
+      const bool same = snap.structure && gPasteRecheck.sameTarget(snap.structure.get(), snap.origin, snap.view);
+      gPasteRecheck.tick(
+          nowMs(), same, [] { return hologram::placedCells(); },
+          [](int x, int y, int z) { hologram::checkPlaced(x, y, z); });
+    }
+    return;
+  }
   void *source = sourceOf(serverPlayer);
   if (!source) return;
   const int64_t sx = gPaste.size[0], sz = gPaste.size[2];
@@ -1547,6 +1561,7 @@ void runPaste(void *serverPlayer) {
   }
   if (gPaste.next < gPaste.total) return;
   gPaste.active = false;
+  gPasteRecheck.finishPaste(nowMs());
   trace("EasyPlace: paste done: {} set, {} already right, {} failed, {} without their states", gPaste.set, gPaste.same,
         gPaste.failed, gPaste.stateErrors);
   say(gPaste.failed ? fmt::format("Pasted {} blocks, {} failed (unloaded chunks?)", gPaste.set, gPaste.failed)

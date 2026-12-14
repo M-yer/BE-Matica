@@ -3,9 +3,12 @@
 #include "mesh.hpp"
 #include "nbt.hpp"
 
+#include <array>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace pl::log {
@@ -50,5 +53,114 @@ bool statesOf(const void *block, nbt::Tag &states, bool *complete = nullptr);
 // can't be found. `levelRenderer` is the LevelRenderer the world render hook gets.
 bool inventoryCounts(const void *levelRenderer, std::map<std::string, size_t> &out);
 void captureHeldOnce(std::function<void(const std::string &)> done);
+
+namespace detail {
+
+// Delays client-side hologram rechecks after server-thread Paste so the client BlockSource has received the
+// server's block updates before checkPlaced runs (preventing stale "0% built" progress and per-frame rebuild spam).
+class PasteRecheck {
+public:
+  static constexpr int64_t kPass1DelayMs = 350;
+  static constexpr int64_t kPass2DelayMs = 1200;
+  static constexpr size_t kDefaultBatch = 128;
+  static constexpr size_t kMaxRecorded = 262144;
+
+  void start(const void *structureKey, std::array<int, 3> origin, const View &view) {
+    clear();
+    structureKey_ = structureKey;
+    origin_ = origin;
+    view_ = view;
+    active_ = true;
+  }
+
+  void record(uint64_t packedCell) {
+    if (!active_) return;
+    if (cells_.size() < kMaxRecorded) cells_.push_back(packedCell);
+  }
+
+  void finishPaste(int64_t nowMs) {
+    if (!active_) return;
+    if (cells_.empty()) {
+      clear();
+      return;
+    }
+    pasting_ = false;
+    pass_ = 1;
+    cursor_ = 0;
+    pass1AtMs_ = nowMs + kPass1DelayMs;
+    pass2AtMs_ = nowMs + kPass2DelayMs;
+  }
+
+  void clear() {
+    active_ = false;
+    pasting_ = true;
+    pass_ = 0;
+    cursor_ = 0;
+    pass1AtMs_ = 0;
+    pass2AtMs_ = 0;
+    structureKey_ = nullptr;
+    cells_.clear();
+    retry_.clear();
+  }
+
+  bool active() const { return active_; }
+  int pass() const { return pass_; }
+  size_t pendingCount() const { return cells_.size(); }
+
+  bool sameTarget(const void *structureKey, const std::array<int, 3> &origin, const View &view) const {
+    return structureKey_ == structureKey && origin_ == origin && view_.rotation == view.rotation &&
+           view_.mirror == view.mirror && view_.layers == view.layers && view_.layer == view.layer;
+  }
+
+  // Runs one bounded tick of post-paste client recheck. Returns how many checkPlaced calls were issued.
+  template <typename PlacedFn, typename CheckFn>
+  size_t tick(int64_t nowMs, bool stillSameTarget, PlacedFn &&getPlaced, CheckFn &&checkPlaced,
+              size_t maxBatch = kDefaultBatch) {
+    if (!active_ || pasting_) return 0;
+    if (!stillSameTarget) {
+      clear();
+      return 0;
+    }
+    const int64_t dueAt = pass_ == 1 ? pass1AtMs_ : pass2AtMs_;
+    if (nowMs < dueAt) return 0;
+
+    const auto placed = getPlaced();
+    size_t sent = 0;
+    while (cursor_ < cells_.size() && sent < maxBatch) {
+      const uint64_t key = cells_[cursor_++];
+      if (placed.count(key) > 0) continue;
+      const auto c = unpackWorld(key);
+      checkPlaced(c[0], c[1], c[2]);
+      if (pass_ == 1) retry_.push_back(key);
+      ++sent;
+    }
+    if (cursor_ >= cells_.size()) {
+      if (pass_ == 1 && !retry_.empty()) {
+        cells_.swap(retry_);
+        retry_.clear();
+        cursor_ = 0;
+        pass_ = 2;
+      } else {
+        clear();
+      }
+    }
+    return sent;
+  }
+
+private:
+  bool active_ = false;
+  bool pasting_ = true;
+  int pass_ = 0;
+  size_t cursor_ = 0;
+  int64_t pass1AtMs_ = 0;
+  int64_t pass2AtMs_ = 0;
+  const void *structureKey_ = nullptr;
+  std::array<int, 3> origin_{};
+  View view_{};
+  std::vector<uint64_t> cells_;
+  std::vector<uint64_t> retry_;
+};
+
+}  // namespace detail
 
 }  // namespace bematica::easyplace
