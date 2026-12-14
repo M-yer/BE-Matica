@@ -90,8 +90,14 @@ std::vector<Material> countMaterials(const Structure &s) {
     if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
     if (name == "air" || name == "structure_void") continue;
     auto it = std::find_if(out.begin(), out.end(), [&](const Material &m) { return m.name == name; });
-    if (it == out.end()) out.push_back({std::move(name), perEntry[k]});
-    else it->count += perEntry[k];
+    if (it == out.end()) {
+      Material m;
+      m.name = std::move(name);
+      m.count = perEntry[k];
+      out.push_back(std::move(m));
+    } else {
+      it->count += perEntry[k];
+    }
   }
   std::sort(out.begin(), out.end(), [](const Material &a, const Material &b) {
     return a.count != b.count ? a.count > b.count : a.name < b.name;
