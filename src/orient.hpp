@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -98,7 +99,7 @@ inline bool transformState(std::string_view block, std::string_view key, StateVa
 
   if (key == "cardinal_direction") {
     if (!v.isText) return false;
-    const int offset = endsWith(block, "_door") ? 1 : block == "small_dripleaf" ? -1 : 0;
+    const int offset = endsWith(block, "_door") ? 1 : (block == "small_dripleaf" || block == "small_dripleaf_block") ? -1 : 0;
     turnName(v.s, offset, rotation, mirror);
   } else if (key == "facing_direction") {
     if (v.isText) {
@@ -117,8 +118,9 @@ inline bool transformState(std::string_view block, std::string_view key, StateVa
     if (v.isText) return false;
     if (endsWith(block, "trapdoor")) turnIndex(trapdoor, v.i, rotation, mirror);
     else if (block == "bell" || block == "decorated_pot") turnIndex(northFirst, v.i, rotation, mirror);
-    else if (endsWith(block, "_bed") || block == "beehive" || block == "bee_nest" || block == "chiseled_bookshelf" ||
-             block == "cocoa" || block == "grindstone" || block == "loom" || block == "tripwire_hook")
+    else if (block == "bed" || endsWith(block, "_bed") || block == "beehive" || block == "bee_nest" ||
+             block == "chiseled_bookshelf" || block == "cocoa" || block == "grindstone" || block == "loom" ||
+             block == "tripwire_hook")
       turnIndex(southFirst, v.i, rotation, mirror);
   } else if (key == "coral_direction") {
     static constexpr std::array<int, 4> byValue{W, E, N, S};
@@ -177,7 +179,7 @@ inline int placementHook(std::string_view block) {
   if (block == "barrel") return 2;
   if (block == "dispenser" || block == "dropper") return 4;
   for (const std::string_view b : {"chest", "trapped_chest", "ender_chest", "furnace", "blast_furnace", "smoker", "lectern",
-                                   "campfire", "soul_campfire", "unpowered_comparator"})
+                                   "campfire", "soul_campfire", "unpowered_comparator", "unpowered_repeater"})
     if (block == b) return 1;
   return 0;
 }
@@ -187,6 +189,76 @@ inline bool isDirectionKey(std::string_view key) {
   constexpr std::string_view prefix = "minecraft:";
   if (key.substr(0, prefix.size()) == prefix) key.remove_prefix(prefix.size());
   return key == "cardinal_direction" || key == "facing_direction" || key == "direction" || key == "weirdo_direction";
+}
+
+// Translates a legacy Bedrock state (from older .mcstructure files) to its modern 1.26 equivalent when the legacy key
+// is no longer present on the block type. Returns true if a fallback state was produced.
+inline bool legacyFallback(std::string_view block, std::string_view key, const StateValue &v, std::string &outKey,
+                           StateValue &outVal) {
+  using namespace detail;
+  constexpr std::string_view prefix = "minecraft:";
+  if (block.substr(0, prefix.size()) == prefix) block.remove_prefix(prefix.size());
+  const std::string_view bare = key.substr(0, prefix.size()) == prefix ? key.substr(prefix.size()) : key;
+
+  if (bare == "top_slot_bit" && !v.isText) {
+    outKey = "minecraft:vertical_half";
+    outVal = {0, v.i ? "top" : "bottom", true};
+    return true;
+  }
+  if (bare == "direction" && !v.isText && v.i >= 0 && v.i <= 3) {
+    outKey = "minecraft:cardinal_direction";
+    if (endsWith(block, "_door")) {
+      static constexpr const char *doorDirs[4] = {"east", "south", "west", "north"};
+      outVal = {0, doorDirs[v.i], true};
+      return true;
+    }
+    if (block == "bell" || block == "decorated_pot") {
+      static constexpr const char *northFirst[4] = {"north", "east", "south", "west"};
+      outVal = {0, northFirst[v.i], true};
+      return true;
+    }
+    static constexpr const char *southFirst[4] = {"south", "west", "north", "east"};
+    outVal = {0, southFirst[v.i], true};
+    return true;
+  }
+  if (bare == "facing_direction") {
+    if (!v.isText && v.i >= 0 && v.i <= 5) {
+      static constexpr const char *names[6] = {"down", "up", "north", "south", "west", "east"};
+      outKey = "minecraft:facing_direction";
+      outVal = {0, names[v.i], true};
+      return true;
+    }
+    if (v.isText) {
+      static constexpr const char *names[6] = {"down", "up", "north", "south", "west", "east"};
+      for (int i = 0; i < 6; ++i)
+        if (v.s == names[i]) {
+          outKey = "facing_direction";
+          outVal = {i, {}, false};
+          return true;
+        }
+    }
+  }
+  if (key == "cardinal_direction" && v.isText) {
+    outKey = "minecraft:cardinal_direction";
+    outVal = v;
+    return true;
+  }
+  if (key == "vertical_half" && v.isText) {
+    outKey = "minecraft:vertical_half";
+    outVal = v;
+    return true;
+  }
+  return false;
+}
+
+// Packs a state value into a Block permutation index using Bedrock's StateDesc bit range (count, bits, end, mask).
+inline bool packState(uint32_t &index, uint32_t count, uint32_t bits, uint32_t end, uint32_t mask, int value) {
+  if (value < 0 || static_cast<uint32_t>(value) >= count) return false;
+  if (count == 0 || bits == 0 || bits > 16 || end >= 16 || end + 1 < bits) return false;
+  const uint32_t shift = end + 1 - bits;
+  if (mask != (((1u << bits) - 1u) << shift)) return false;
+  index = ((index & ~mask) | (static_cast<uint32_t>(value) << shift)) & 0xFFFFu;
+  return true;
 }
 
 }  // namespace bematica::orient

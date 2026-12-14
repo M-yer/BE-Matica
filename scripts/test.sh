@@ -18,6 +18,7 @@ CORE=(src/nbt.cpp src/mcstructure.cpp src/library.cpp src/mesh.cpp src/gzip.cpp 
 "${CXX:-c++}" "${CXXFLAGS[@]}" tests/identity_test.cpp -o build/host-tests/identity_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" tests/help_test.cpp -o build/host-tests/help_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" src/verify.cpp tests/verify_test.cpp -o build/host-tests/verify_test
+"${CXX:-c++}" "${CXXFLAGS[@]}" tests/easyplace_test.cpp -o build/host-tests/easyplace_test
 build/host-tests/substitute_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tools/litematic2mcstructure.cpp -lz -o build/host-tests/litematic2mcstructure
 build/host-tests/mcstructure_test
@@ -29,6 +30,7 @@ build/host-tests/skin_test
 build/host-tests/help_test
 build/host-tests/identity_test
 build/host-tests/verify_test
+build/host-tests/easyplace_test
 if [[ -d vendor/preloader-android/include ]]; then
   "${CXX:-c++}" "${CXXFLAGS[@]}" -Ivendor/preloader-android/include "${CORE[@]}" src/materials_panel.cpp tests/panel_test.cpp -lz -o build/host-tests/panel_test
   build/host-tests/panel_test

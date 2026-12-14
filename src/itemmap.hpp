@@ -18,6 +18,9 @@ inline constexpr PoweredForm kPoweredForms[] = {
     {"powered_comparator", "unpowered_comparator"},
     {"unlit_redstone_torch", "redstone_torch"},
     {"lit_redstone_lamp", "redstone_lamp"},
+    {"lit_furnace", "furnace"},
+    {"lit_blast_furnace", "blast_furnace"},
+    {"lit_smoker", "smoker"},
 };
 
 // The block the item places for `block` (with or without "minecraft:"), or `block` itself.

@@ -79,9 +79,6 @@ int64_t nowMs() {
 }
 // Singleplayer (or a world this device hosts) runs its server in-process; on a remote server it never ticks here.
 bool localWorld() { return nowMs() - gServerSeenMs.load(std::memory_order_relaxed) < 2000; }
-bool printerActive() {
-  return gPrinter.load(std::memory_order_relaxed) && (localWorld() || gPrinterServers.load(std::memory_order_relaxed));
-}
 std::function<void(const std::string &)> gMessage;
 std::function<void()> gLayerDone;
 pl::log::Logger *gLog = nullptr;
@@ -102,6 +99,11 @@ thread_local bool tInside = false;  // our own calls into buildBlock pass straig
 // call. The server handles it on its own thread after our client call returned, so the record outlives the call.
 std::atomic<UseItemOnFn> gUseOnOrig{nullptr};
 void *gUseOnTarget = nullptr;
+detail::Capabilities currentCaps() {
+  return detail::capabilities(localWorld(), gPrinter.load(std::memory_order_relaxed),
+                              gPrinterServers.load(std::memory_order_relaxed), gUseOnTarget != nullptr);
+}
+bool printerActive() { return currentCaps().printer; }
 std::mutex gSneakMutex;
 struct SneakClick {
   bool armed = false;
@@ -336,8 +338,9 @@ bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t
                        : Cell{target[0] - kFaceDir[face][0], target[1] - kFaceDir[face][1],
                               target[2] - kFaceDir[face][2]};
     // Clicking a barrel/chest opens it unless the player sneaks; when sneaking it places with the right facing.
+    // Auto-sneak patches ServerPlayer's MoveInputComponent in useItemOn, so on remote servers ask the player to sneak.
     const bool useSupport = !air && !w.isAir(n) && interactable(w, n);
-    const bool autoSneak = gUseOnTarget != nullptr;
+    const bool autoSneak = currentCaps().serverAutoSneak;
     if (step == 0 && useSupport && !autoSneak) say("Sneak while tapping here");
     if (!air && (w.isAir(n) || (otherSupport && step > 0 && interactable(w, n)))) continue;
     const BlockPos pos{n[0], n[1], n[2]};
@@ -465,11 +468,14 @@ bool stackHasItem(const void *stack) {
 }
 
 // What places a block: normally its own block item (found by block type); doors, buckets, seeds and the like come from
-// an item of another name (found by Item). `item` stays null when the game has no item of that name.
+// an item identified by its full name ("minecraft:spruce_door", "minecraft:oak_sign").
+// Comparing by name avoids calling ItemStackFromName on the client tap thread where ItemRegistry TLS may not be bound.
 struct Wanted {
   std::string block, itemName;
-  const void *type = nullptr, *item = nullptr;
-  uintptr_t key() const { return item ? untag(item) : untag(type); }
+  const void *type = nullptr;
+  uintptr_t key() const {
+    return !itemName.empty() ? (static_cast<uintptr_t>(std::hash<std::string>()(itemName)) | uintptr_t{1}) : untag(type);
+  }
   const std::string &label() const { return itemName.empty() ? block : itemName; }
 };
 
@@ -482,23 +488,7 @@ const void *itemOf(const void *stack) {
   return item;
 }
 
-// The Item registered under a full name, found through the game's own name lookup (a throwaway stack is built and freed).
-const void *itemNamed(const std::string &name) {
-  if (!gItemStackFromName) return nullptr;
-  alignas(16) unsigned char tmp[off::ItemStack_size + 16];
-  gItemStackFromName(tmp, name.data(), name.size(), 1, 0, nullptr);
-  void *vtable = nullptr, *dtor = nullptr;
-  if (!safeRead(tmp, &vtable, 8) || !vtable || !safeRead(vtable, &dtor, 8) || !dtor) return nullptr;  // tmp leaks
-  const void *item = stackHasItem(tmp) ? itemOf(tmp) : nullptr;
-  reinterpret_cast<void (*)(void *)>(dtor)(tmp);
-  return item;
-}
-
-Wanted wantedFor(const std::string &block) {
-  Wanted w{block, itemmap::itemFor(block), blockTypeOf(block), nullptr};
-  if (!w.itemName.empty()) w.item = itemNamed(w.itemName);
-  return w;
-}
+Wanted wantedFor(const std::string &block) { return {block, itemmap::itemFor(block), blockTypeOf(block)}; }
 
 // The client and the in-process server each have their own Item objects, so an Item is compared by its full name.
 std::string itemName(const void *item) {
@@ -508,10 +498,13 @@ std::string itemName(const void *item) {
 
 bool stackMatches(const void *stack, const Wanted &w) {
   if (!stack) return false;
-  // An item of the wanted name decides alone: a wall sign's own block item shares its block type but places the wrong thing.
-  if (w.item) return stackHasItem(stack) && itemName(itemOf(stack)) == w.itemName;
+  // An item of the wanted name decides alone: a wall sign's own block item shares its block type but places the wrong thing,
+  // and doors/buckets/repeaters have no legacy BlockType on their Item so ItemBlockType returns null for them.
+  if (!w.itemName.empty()) return stackHasItem(stack) && itemName(itemOf(stack)) == w.itemName;
   const void *type = gItemBlockType(stack).blockType;
-  return type && w.type && untag(type) == untag(w.type);
+  if (type && w.type && untag(type) == untag(w.type)) return true;
+  // Fallback for non-block items whose item name equals the block name (e.g. bed, campfire, hopper, chain).
+  return !type && stackHasItem(stack) && !w.block.empty() && itemName(itemOf(stack)) == w.block;
 }
 
 // The hotbar slot (0-8) holding `w`, or -1. Reads go through the inventory's own container.
@@ -557,16 +550,17 @@ uintptr_t slotType(const InventoryView &view, int slot) {
   return stackHasItem(stack) ? std::hash<std::string>()(itemName(itemOf(stack))) : 0;
 }
 
-// The Inventory's setItem is a known thunk; refuse to call anything else.
+// The Inventory's setItem is the resolved InventorySetItem thunk (verified 16-byte ARM64 thunk on 1.26.70.3).
 SetItemFn setItemOf(const InventoryView &view) {
   static constexpr uint8_t thunk[16] = {0x08, 0x00, 0x40, 0xF9, 0xE3, 0x03, 0x1F, 0x2A,
                                         0x04, 0x39, 0x40, 0xF9, 0x80, 0x00, 0x1F, 0xD6};
   void *vtable = nullptr, *fn = nullptr;
-  uint8_t code[16];
   if (!safeRead(view.container, &vtable, 8) || !vtable ||
-      !safeRead(static_cast<char *>(vtable) + off::Container_vtSetItem, &fn, 8) || !fn || !safeRead(fn, code, 16) ||
-      std::memcmp(code, thunk, 16) != 0)
+      !safeRead(static_cast<char *>(vtable) + off::Container_vtSetItem, &fn, 8) || !fn)
     return nullptr;
+  if (gContainer.function && untag(fn) == untag(gContainer.function)) return reinterpret_cast<SetItemFn>(fn);
+  uint8_t code[16];
+  if (!safeRead(fn, code, 16) || std::memcmp(code, thunk, 16) != 0) return nullptr;
   return reinterpret_cast<SetItemFn>(fn);
 }
 
@@ -606,15 +600,17 @@ void runMoveJob(void *serverPlayer) {
   void *vtable = nullptr, *dtor = nullptr;
   if (gMove.inject) {
     if (target < 0 || !setItem) return finish(false);
-    // The item of the wanted name first (doors, buckets...); a block the game has no such item for falls back to its own block item.
-    for (int pass = 0; pass < 2 && !stackMatches(itemAt(sv, target), gMove.w); ++pass) {
-      const bool byName = pass == 0;
-      if (byName ? gMove.w.itemName.empty() || !gItemStackFromName : !gItemStackFromBlock || !gMove.block) continue;
-      if (byName) gItemStackFromName(tmp, gMove.w.itemName.data(), gMove.w.itemName.size(), 1, 0, nullptr);
-      else gItemStackFromBlock(tmp, gMove.block, 1, nullptr);
+    // 0: explicit item name (doors, signs, buckets, repeaters...); 1: block item ctor; 2: block's own name as fallback.
+    for (int pass = 0; pass < 3 && !stackMatches(itemAt(sv, target), gMove.w); ++pass) {
+      const bool byBlock = pass == 1;
+      const std::string &name = pass == 0 ? gMove.w.itemName : gMove.w.block;
+      if (pass == 2 && !gMove.w.itemName.empty()) continue;
+      if (byBlock ? (!gItemStackFromBlock || !gMove.block) : (name.empty() || !gItemStackFromName)) continue;
+      if (byBlock) gItemStackFromBlock(tmp, gMove.block, 1, nullptr);
+      else gItemStackFromName(tmp, name.data(), name.size(), 1, 0, nullptr);
       if (!safeRead(tmp, &vtable, 8) || !vtable || !safeRead(vtable, &dtor, 8) || !dtor) return finish(false);  // tmp leaks
       const bool built = stackHasItem(tmp);
-      trace("EasyPlace: inject {} by {} -> {}", shortName(gMove.w.label()), byName ? "name" : "block",
+      trace("EasyPlace: inject {} by {} -> {}", shortName(gMove.w.label()), byBlock ? "block" : "name",
             built ? "stack has an item" : "empty stack");
       if (built) setItem(sv.container, target, tmp);
       reinterpret_cast<void (*)(void *)>(dtor)(tmp);
@@ -679,14 +675,16 @@ bool findStateAt(uintptr_t type, unsigned mapOff, uint64_t key, StateDesc &out) 
   return false;
 }
 
-// Where Block / BlockType / BlockState keep the fields orientation needs. Seeded with the 1.21 values and checked once
-// against oak stairs on the running game, since game updates move them (1.26 builds were never re-measured).
+// Where Block / BlockType / BlockState keep the fields orientation needs. Seeded with the 1.26.70.3 values and checked
+// against oak stairs on the running game so a future game update that shifts them still calibrates cleanly.
 struct StateLayout {
-  unsigned perms = off::BlockType_permutations, data = 0x128, stateMap = 0x1B0, stateId = 8, stateHash = 0x18;
+  unsigned perms = off::BlockType_permutations, data = off::Block_data, stateMap = off::BlockType_stateMap,
+           stateId = off::BlockState_id, stateHash = off::BlockState_hash;
   bool ok = false;
 };
 StateLayout gLayout;
-std::once_flag gLayoutOnce;
+std::mutex gLayoutMu;
+std::atomic_bool gLayoutReady{false};
 
 bool permTable(uintptr_t type, unsigned o, uintptr_t &begin, size_t &count) {
   uintptr_t end = 0;
@@ -763,12 +761,15 @@ void calibrateLayout() {
     if (!found) return trace("EasyPlace layout: BlockType state map not found");
   }
   L.ok = true;
+  gLayoutReady.store(true, std::memory_order_release);
   trace("EasyPlace layout: perms +{:#x} data +{:#x} stateMap +{:#x} stateId +{:#x} stateHash +{:#x}", L.perms, L.data,
         L.stateMap, L.stateId, L.stateHash);
 }
 
 const StateLayout &layout() {
-  std::call_once(gLayoutOnce, calibrateLayout);
+  if (gLayoutReady.load(std::memory_order_acquire)) return gLayout;
+  std::lock_guard lock(gLayoutMu);
+  if (!gLayout.ok && gLookup && gRegistry && gStateByName) calibrateLayout();
   return gLayout;
 }
 
@@ -778,7 +779,14 @@ struct TagOut {  // non-trivial destructor: returned through x8 like the game's 
 };
 using StateToTagFn = TagOut (*)(void *state, int value);
 
-// BlockState* by name from the game's registry; nullptr when unknown. Server thread only.
+// Calls Tag's virtual deleting destructor (Itanium ABI vtable slot +8) after we finish reading it.
+void freeTag(uintptr_t tag, uintptr_t tvt) {
+  uintptr_t delFn = 0;
+  if (tag && tvt && readPtr(reinterpret_cast<void *>(tvt + 8), delFn) && delFn)
+    reinterpret_cast<void (*)(void *)>(delFn)(reinterpret_cast<void *>(tag));
+}
+
+// BlockState* by name from the game's registry; nullptr when unknown.
 void *stateByName(const std::string &key) {
   static std::map<std::string, void *> cache;
   static std::mutex mu;  // the render thread (textured hologram) and the server thread both ask
@@ -802,10 +810,15 @@ bool stringOrdinal(void *state, uint32_t count, const std::string &text, int &ou
   if (!readPtr(state, vt) || !vt || !readPtr(reinterpret_cast<void *>(vt + 0x10), fn) || !fn) return false;
   for (uint32_t i = 0; i < count && i < 64; ++i) {
     uintptr_t tag = untag(reinterpret_cast<StateToTagFn>(fn)(state, static_cast<int>(i)).p), tvt = 0, idFn = 0;
-    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn ||
-        reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag)) != 8)
+    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn) {
+      freeTag(tag, tvt);
       return false;
-    if (*reinterpret_cast<const std::string *>(tag + 8) == text) return (cache[{state, text}] = out = static_cast<int>(i)) >= 0;
+    }
+    const uint8_t id = reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag));
+    const bool match = id == 8 && *reinterpret_cast<const std::string *>(tag + 8) == text;
+    freeTag(tag, tvt);
+    if (id != 8) return false;
+    if (match) return (cache[{state, text}] = out = static_cast<int>(i)) >= 0;
   }
   cache[{state, text}] = -1;
   return false;
@@ -818,7 +831,8 @@ struct Permutation {
   std::string error;  // empty when raw is valid
 };
 
-Permutation permutationFor(void *block, uintptr_t type, const std::vector<OrientJob::Want> &wants, const std::string &unsupported) {
+Permutation permutationFor(void *block, uintptr_t type, std::string_view blockName,
+                           const std::vector<OrientJob::Want> &wants, const std::string &unsupported) {
   Permutation out;
   const StateLayout &L = layout();
   uint16_t data = 0;
@@ -842,26 +856,46 @@ Permutation permutationFor(void *block, uintptr_t type, const std::vector<Orient
     return out;
   }
   uint32_t index = data;
-  for (const auto &w : wants) {
-    void *state = stateByName(w.key);
+  size_t applied = 0;
+  std::string skipped;
+  const auto lookupState = [&](const std::string &key, void *&stateOut, StateDesc &descOut) {
+    void *st = stateByName(key);
     uint64_t id = 0;
+    if (!st || !safeRead(static_cast<char *>(st) + L.stateId, &id, 8) || !findState(type, id, descOut)) return false;
+    stateOut = st;
+    return true;
+  };
+  for (const auto &w : wants) {
+    void *state = nullptr;
     StateDesc d{};
-    if (!state || !safeRead(static_cast<char *>(state) + L.stateId, &id, 8) || !findState(type, id, d)) {
-      out.error = fmt::format("unknown state {}", w.key);
+    std::string key = w.key;
+    orient::StateValue sv{w.value, w.text, w.isText};
+    if (!lookupState(key, state, d)) {
+      std::string fbKey;
+      orient::StateValue fbVal;
+      if (orient::legacyFallback(blockName, key, sv, fbKey, fbVal) && lookupState(fbKey, state, d)) {
+        key = std::move(fbKey);
+        sv = std::move(fbVal);
+      } else {
+        skipped += (skipped.empty() ? "" : ",") + w.key;
+        continue;
+      }
+    }
+    int value = sv.i;
+    if (sv.isText && !stringOrdinal(state, d.count, sv.s, value)) {
+      out.error = fmt::format("unknown value {}={}", key, sv.s);
       return out;
     }
-    int value = w.value;
-    if (w.isText && !stringOrdinal(state, d.count, w.text, value)) {
-      out.error = fmt::format("unknown value {}={}", w.key, w.text);
+    if (!orient::packState(index, d.count, d.bits, d.end, d.mask, value)) {
+      out.error = fmt::format("{}={} out of range {}", key, value, d.count);
       return out;
     }
-    if (value < 0 || static_cast<uint32_t>(value) >= d.count) {
-      out.error = fmt::format("{}={} out of range {}", w.key, value, d.count);
-      return out;
-    }
-    index = (index & ~d.mask) | (static_cast<uint32_t>(value) << (d.end + 1 - d.bits));
+    ++applied;
   }
-  index &= 0xFFFF;
+  if (!wants.empty() && applied == 0) {
+    out.error = "unknown state " + skipped;
+    return out;
+  }
   uintptr_t wanted = 0, wantedType = 0;
   if (index >= count || !readPtr(reinterpret_cast<void *>(begin + index * 8), wanted) || !wanted ||
       !readPtr(reinterpret_cast<void *>(wanted + off::Block_blockType), wantedType) || wantedType != type ||
@@ -897,13 +931,22 @@ const StateValues &valuesOf(void *state, uint32_t count) {
   if (!readPtr(state, vt) || !vt || !readPtr(reinterpret_cast<void *>(vt + 0x10), fn) || !fn) return out;
   for (uint32_t i = 0; i < count && i < 64; ++i) {
     uintptr_t tag = untag(reinterpret_cast<StateToTagFn>(fn)(state, static_cast<int>(i)).p), tvt = 0, idFn = 0;
-    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn)
+    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn) {
+      freeTag(tag, tvt);
       return out = {};
+    }
     const int id = reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag));
     if (i == 0) out.tagId = id;
-    if (id != out.tagId) return out = {};
-    if (id != 8) break;  // numbers: the ordinal is the value
+    if (id != out.tagId) {
+      freeTag(tag, tvt);
+      return out = {};
+    }
+    if (id != 8) {
+      freeTag(tag, tvt);
+      break;  // numbers: the ordinal is the value
+    }
     out.text.push_back(*reinterpret_cast<const std::string *>(tag + 8));
+    freeTag(tag, tvt);
   }
   if (out.tagId != 1 && out.tagId != 2 && out.tagId != 3 && out.tagId != 8) out = {};
   return out;
@@ -964,16 +1007,17 @@ int runOrient(void *serverPlayer, OrientJob &j) {
     trace("EasyPlace: orient {} {} -> {}{}", shortName(j.name), j.desc, status, note.empty() ? "" : " (" + note + ")");
     return 1;
   };
-  const Permutation perm = permutationFor(block, j.type, j.want, j.unsupported);
+  const Permutation perm = permutationFor(block, j.type, j.name, j.want, j.unsupported);
   if (!perm.error.empty()) return done("failed", perm.error);
   const uint32_t data = perm.data, index = perm.index;
   if (index == data) return done("ok", "already matches");
   if (j.verifyOnly) return done("unchanged", fmt::format("data {} wanted {}", data, index));
   // The chunk's palette stores Block pointers and finds entries by comparing them whole, tag byte included: setBlock gets
   // the pointer exactly as the game holds it, never the untagged copy used for our own comparisons.
+  // Compare tag presence rather than exact top byte so MTE-tagged heap allocations (different 4-bit tags) still pass.
   const uintptr_t wantedRaw = perm.raw;
-  if ((wantedRaw >> 56) != (reinterpret_cast<uintptr_t>(block) >> 56))
-    return done("failed", "permutation pointer does not carry the same tag as the placed block");
+  if (((wantedRaw >> 56) == 0) != ((reinterpret_cast<uintptr_t>(block) >> 56) == 0))
+    return done("failed", "permutation pointer does not carry a tag matching the placed block");
 
   uintptr_t vtable = 0, slot = 0;
   if (!gSetBlock || !gMakeCtx || !readPtr(source, vtable) || !vtable ||
@@ -1018,7 +1062,7 @@ struct FacingJob {
 std::mutex gFacingMu;
 std::vector<FacingJob> gFacing;
 std::atomic_int gFacingCount{0}, gFacingHooks{0};  // gFacingHooks: orient::placementHook bits that are installed
-constexpr auto kFacingLife = std::chrono::seconds(1);
+constexpr auto kFacingLife = std::chrono::seconds(3);
 std::array<std::atomic<PlacementFn>, 3> gPlacementOrig{};
 std::array<void *, 3> gPlacementTarget{};
 
@@ -1055,7 +1099,7 @@ const void *applyFacing(const void *result, void *actor, const BlockPos *pos) {
     const FacingJob job = std::move(j);
     gFacing.erase(gFacing.begin() + i);
     gFacingCount.store(static_cast<int>(gFacing.size()), std::memory_order_release);
-    const Permutation perm = permutationFor(const_cast<void *>(result), job.type, job.want, {});
+    const Permutation perm = permutationFor(const_cast<void *>(result), job.type, job.name, job.want, {});
     if (!perm.error.empty()) {
       facingLog(job, "failed(" + perm.error + ")");
       return result;
@@ -1064,8 +1108,8 @@ const void *applyFacing(const void *result, void *actor, const BlockPos *pos) {
       facingLog(job, "passthrough");
       return result;
     }
-    if ((perm.raw >> 56) != (reinterpret_cast<uintptr_t>(result) >> 56)) {
-      facingLog(job, "failed(permutation pointer does not carry the same tag as the game's block)");
+    if (((perm.raw >> 56) == 0) != ((reinterpret_cast<uintptr_t>(result) >> 56) == 0)) {
+      facingLog(job, "failed(permutation pointer does not carry a tag matching the game's block)");
       return result;
     }
     facingLog(job, "ok");
@@ -1085,7 +1129,9 @@ const void *placementDetour(void *blockType, void *actor, const BlockPos *pos, u
 void runPaste(void *serverPlayer);
 
 uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
-  const uint64_t result = gServerTickOrig.load(std::memory_order_acquire)(self, a1, a2, a3);
+  ServerTickFn orig;
+  while (!(orig = gServerTickOrig.load(std::memory_order_acquire))) std::this_thread::yield();
+  const uint64_t result = orig(self, a1, a2, a3);
   if (isServerPlayer(self)) {
     gServerSeenMs.store(nowMs(), std::memory_order_relaxed);
     runPaste(self);
@@ -1097,6 +1143,7 @@ uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
 
 // Posts a move of `expected` from the main inventory to the hotbar. True while the move is in flight.
 bool queueMove(const InventoryView &view, const Wanted &w) {
+  if (!currentCaps().serverInventoryMove) return false;
   if (!gServerTickOrig.load(std::memory_order_acquire) || !gItemStackCopy || !gItemStackHasItem) return false;
   if (gMoveFailedFor.load(std::memory_order_relaxed) == w.key()) return false;
   bool inMain = false;
@@ -1117,19 +1164,23 @@ bool queueMove(const InventoryView &view, const Wanted &w) {
   return true;
 }
 
-// The default state of a block type: the pointer field whose Block points back at the type.
+// The default state of a block type: check the known 1.26.70 offset first, falling back to a scan.
 const void *defaultBlock(const void *type) {
-  for (unsigned o = 0; o < 0x400; o += 8) {
+  auto checkAt = [&](unsigned o) -> const void * {
     const void *p = nullptr, *back = nullptr;
-    if (!safeRead(static_cast<const char *>(type) + o, &p, 8) || !p) continue;
-    if (!safeRead(static_cast<const char *>(p) + off::Block_blockType, &back, 8)) continue;
-    if (untag(back) == untag(type)) return p;
-  }
+    if (!safeRead(static_cast<const char *>(type) + o, &p, 8) || !p) return nullptr;
+    if (!safeRead(static_cast<const char *>(p) + off::Block_blockType, &back, 8)) return nullptr;
+    return untag(back) == untag(type) ? p : nullptr;
+  };
+  if (const void *p = checkAt(off::BlockType_defaultState)) return p;
+  for (unsigned o = 0; o < 0x400; o += 8)
+    if (const void *p = checkAt(o)) return p;
   return nullptr;
 }
 
 // Creative only: posts a job that builds a stack of the wanted block straight into the hotbar. True while in flight.
 bool queueInject(const InventoryView &view, const Wanted &w) {
+  if (!currentCaps().serverCreativeInject) return false;
   const bool byName = !w.itemName.empty() && gItemStackFromName;
   if (!gServerTickOrig.load(std::memory_order_acquire) || !(gItemStackFromBlock || byName) || !gItemStackHasItem) return false;
   if (gMoveFailedFor.load(std::memory_order_relaxed) == w.key()) return false;
@@ -1322,8 +1373,8 @@ bool buildFacing(const Context &ctx, const Cell &cell, FacingJob &out) {
   for (size_t i = 0; i < bs.states.items.size() && i < bs.states.keys.size(); ++i) {
     const nbt::Tag &t = bs.states.items[i];
     const std::string &key = bs.states.keys[i];
-    // The comparator's mode is chosen with its facing: a block entity is never setBlock'd afterwards.
-    if (!orient::isDirectionKey(key) && key != "output_subtract_bit") continue;
+    // Comparator mode and repeater tick delay are chosen with facing at placement time.
+    if (!orient::isDirectionKey(key) && key != "output_subtract_bit" && key != "repeater_delay") continue;
     orient::StateValue v{static_cast<int>(t.i), t.s, t.type == nbt::Type::String};
     if (!v.isText && t.type != nbt::Type::Byte && t.type != nbt::Type::Short && t.type != nbt::Type::Int) continue;
     orient::transformState(bs.name, key, v, ctx.h.view.rotation, ctx.h.view.mirror);
@@ -1335,11 +1386,16 @@ bool buildFacing(const Context &ctx, const Cell &cell, FacingJob &out) {
 
 // Called before the placement is sent, so the server finds the job when it places the block. True if one was posted.
 bool postFacing(const Context &ctx, const Cell &cell) {
+  if (!currentCaps().serverFacing) return false;
   FacingJob job;
   if (!buildFacing(ctx, cell, job)) return false;
   job.expires = std::chrono::steady_clock::now() + kFacingLife;
   std::lock_guard lock(gFacingMu);
   expireFacing();
+  // Replace any earlier pending facing job at the same cell so repeat taps do not leave a stale job to time out.
+  std::erase_if(gFacing, [&](const FacingJob &j) {
+    return j.pos.x == job.pos.x && j.pos.y == job.pos.y && j.pos.z == job.pos.z;
+  });
   if (gFacing.size() >= 64) gFacing.erase(gFacing.begin());
   gFacing.push_back(std::move(job));
   gFacingCount.store(static_cast<int>(gFacing.size()), std::memory_order_release);
@@ -1380,6 +1436,7 @@ bool fillWants(const BlockState &bs, const View &view, OrientJob &job) {
 }
 
 void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
+  if (!currentCaps().serverOrient) return;
   if (!gSetBlock || !gMakeCtx || !gStateByName || !gServerTickOrig.load(std::memory_order_acquire)) return;
   const Structure &st = *ctx.h.structure;
   const int32_t idx = expectedAt(st, ctx.h.origin, ctx.h.view, cell);
@@ -1425,7 +1482,8 @@ struct Paste {
   int set = 0, same = 0, failed = 0, stateErrors = 0;
   bool active = false;
 };
-Paste gPaste;  // server thread only
+Paste gPaste;                  // server thread only
+detail::PasteRecheck gPasteRecheck;  // server thread only: post-sync client progress recheck
 constexpr int kPastePerTick = 512;
 
 void pasteOne(void *source, const Cell &cell) {
@@ -1442,16 +1500,17 @@ void pasteOne(void *source, const Cell &cell) {
   uintptr_t raw = reinterpret_cast<uintptr_t>(base);
   OrientJob job{};
   fillWants(bs, gPaste.h.view, job);
-  if (const Permutation perm = permutationFor(base, untag(type), job.want, job.unsupported); perm.error.empty()) {
+  if (const Permutation perm = permutationFor(base, untag(type), bs.name, job.want, job.unsupported); perm.error.empty()) {
     raw = perm.raw;
   } else {
     if (++gPaste.stateErrors <= 20)
       trace("EasyPlace paste: {} {} -> default state ({})", shortName(bs.name), job.desc, perm.error);
-    if (const Permutation plain = permutationFor(base, untag(type), {}, {}); plain.error.empty()) raw = plain.raw;
+    if (const Permutation plain = permutationFor(base, untag(type), bs.name, {}, {}); plain.error.empty()) raw = plain.raw;
   }
   const BlockPos pos{cell[0], cell[1], cell[2]};
   if (reinterpret_cast<uintptr_t>(gGetBlock(source, pos)) == raw) {
     ++gPaste.same;
+    gPasteRecheck.record(packWorld(cell[0], cell[1], cell[2]));
     return;
   }
   uintptr_t vtable = 0, slot = 0;
@@ -1463,7 +1522,9 @@ void pasteOne(void *source, const Cell &cell) {
   const BlockChangeContext ctx = gMakeCtx(0);
   if (reinterpret_cast<SetBlockFn>(slot)(source, &pos, reinterpret_cast<void *>(raw), 3, nullptr, &ctx)) {
     ++gPaste.set;
-    hologram::checkPlaced(cell[0], cell[1], cell[2]);
+    // Defer checkPlaced until after paste + server->client sync so the client BlockSource sees the new block
+    // instead of racing air (and without triggering per-frame full mesh rebuilds during paste).
+    gPasteRecheck.record(packWorld(cell[0], cell[1], cell[2]));
   } else {
     ++gPaste.failed;
   }
@@ -1480,10 +1541,20 @@ void runPaste(void *serverPlayer) {
     gPaste.size = viewSize(*gPaste.h.structure, gPaste.h.view);
     gPaste.total = static_cast<int64_t>(gPaste.size[0]) * gPaste.size[1] * gPaste.size[2];
     gPaste.active = true;
+    gPasteRecheck.start(gPaste.h.structure.get(), gPaste.h.origin, gPaste.h.view);
     trace("EasyPlace: paste {} cells at {} {} {}", gPaste.total, gPaste.h.origin[0], gPaste.h.origin[1], gPaste.h.origin[2]);
     say("Pasting...");
   }
-  if (!gPaste.active) return;
+  if (!gPaste.active) {
+    if (gPasteRecheck.active()) {
+      const hologram::Snapshot snap = hologram::snapshot();
+      const bool same = snap.structure && gPasteRecheck.sameTarget(snap.structure.get(), snap.origin, snap.view);
+      gPasteRecheck.tick(
+          nowMs(), same, [] { return hologram::placedCells(); },
+          [](int x, int y, int z) { hologram::checkPlaced(x, y, z); });
+    }
+    return;
+  }
   void *source = sourceOf(serverPlayer);
   if (!source) return;
   const int64_t sx = gPaste.size[0], sz = gPaste.size[2];
@@ -1496,6 +1567,7 @@ void runPaste(void *serverPlayer) {
   }
   if (gPaste.next < gPaste.total) return;
   gPaste.active = false;
+  gPasteRecheck.finishPaste(nowMs());
   trace("EasyPlace: paste done: {} set, {} already right, {} failed, {} without their states", gPaste.set, gPaste.same,
         gPaste.failed, gPaste.stateErrors);
   say(gPaste.failed ? fmt::format("Pasted {} blocks, {} failed (unloaded chunks?)", gPaste.set, gPaste.failed)
@@ -1861,7 +1933,7 @@ const void *blockWithStates(const BlockState &bs, const View &view) {
   if (!base || bs.states.items.empty() || !gStateByName) return base;
   OrientJob job{};
   fillWants(bs, view, job);
-  const Permutation perm = permutationFor(base, untag(type), job.want, job.unsupported);
+  const Permutation perm = permutationFor(base, untag(type), bs.name, job.want, job.unsupported);
   if (!perm.error.empty()) {
     trace("EasyPlace: hologram {} {} -> default state ({})", shortName(bs.name), job.desc, perm.error);
     return base;
@@ -1936,7 +2008,13 @@ bool inventoryCounts(const void *levelRenderer, std::map<std::string, size_t> &o
 
 void setPrinter(bool on) { gPrinter = on; }
 void setPrinterOnServers(bool on) { gPrinterServers = on; }
-void paste() { gPasteWanted = true; }
+void paste() {
+  if (!currentCaps().serverPaste) {
+    say("Paste works in singleplayer or your own world only");
+    return;
+  }
+  gPasteWanted = true;
+}
 bool inLocalWorld() { return localWorld(); }
 
 }  // namespace bematica::easyplace
