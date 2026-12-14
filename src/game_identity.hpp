@@ -176,4 +176,13 @@ inline bool decodeRenderMeshTexBls(uintptr_t fnAddr, const uint32_t *insns, size
   return false;
 }
 
+// Decodes BlockSource::getChunk's vtable byte offset out of BlockSource::getBlock's ARM64 code: the
+// `ldr x8, [x8, #slot]` right before its first `blr x8` (0x148 on 1.26.66.1, 0x150 on 1.26.70.3). 0 if not found.
+inline unsigned decodeChunkSlot(const uint32_t *code, size_t count) {
+  if (!code) return 0;
+  for (size_t i = 1; i < count; ++i)
+    if (code[i] == 0xD63F0100u && (code[i - 1] & 0xFFC003FFu) == 0xF9400108u) return ((code[i - 1] >> 10) & 0xFFFu) * 8;
+  return 0;
+}
+
 }  // namespace bematica::game

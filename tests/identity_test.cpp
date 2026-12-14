@@ -116,6 +116,19 @@ void testPrologueFallback() {
   assert(!decodeRenderMeshTexBls(fn, code, std::size(code), tessEnd + 4, meshDtor, h));
   code[17] = 0xD503201Fu;
   assert(!decodeRenderMeshTexBls(fn, code, std::size(code), tessEnd, meshDtor, h));
+
+  // BlockSource::getBlock getChunk vtable slot decoding (1.26.70.3 = 0x150, 1.26.66.1 = 0x148), even if prologue is hooked.
+  uint32_t getBlockCode[32];
+  for (auto &w : getBlockCode) w = 0xD503201Fu;
+  getBlockCode[0] = 0x58000050u;  // simulated hook jump in first 16 bytes
+  getBlockCode[1] = 0xD61F0200u;
+  getBlockCode[22] = 0xF940A908u;  // ldr x8, [x8, #0x150]
+  getBlockCode[23] = 0xD63F0100u;  // blr x8
+  assert(decodeChunkSlot(getBlockCode, std::size(getBlockCode)) == 0x150);
+  getBlockCode[22] = 0xF940A508u;  // ldr x8, [x8, #0x148]
+  assert(decodeChunkSlot(getBlockCode, std::size(getBlockCode)) == 0x148);
+  getBlockCode[23] = 0xD503201Fu;
+  assert(decodeChunkSlot(getBlockCode, std::size(getBlockCode)) == 0);
 }
 }  // namespace
 

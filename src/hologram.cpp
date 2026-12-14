@@ -97,6 +97,7 @@ struct CaptureJob {
   int lastPct = -1;
   bool started = false, chunkCheck = false;
   unsigned chunkSlot = 0;
+  std::unordered_map<uint64_t, bool> chunkCache;  // packed (cx, cz) -> loaded (render thread only)
 };
 std::shared_ptr<CaptureJob> gJob;
 std::function<void(const std::map<std::string, size_t> &)> gInventoryListener;
@@ -292,7 +293,10 @@ bool safeRead(const void *src, void *dst, size_t n) {
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 
-VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSource{off::BlockSource_vtSetBlock};
+// On 1.26.70.3 BlockSource's vtable shifted +8: getBlock is at slot 0x10 (shared by BlockSource and its subclass),
+// and setBlock moved from 0xF8 to 0x100. Matching getBlock at 0x10 works on both BlockSource vtables and even when
+// optional BlockSourceSetBlock isn't resolved; setBlock at 0x100 / off::BlockSource_vtSetBlock stays as fallback.
+VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSourceGet{0x10}, gSource{0x100};
 
 bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType, BlockPos &hitPos) {
   static int levelField = -1;
@@ -325,18 +329,26 @@ bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType,
 void *blockSource(const char *levelRenderer) {
   static int offset = -1;
   static bool onPlayer = false;
+  static const VirtualIdentity *matchedId = nullptr;
   const char *player = nullptr;
   safeRead(levelRenderer + off::LevelRenderer_levelRendererPlayer, &player, sizeof(player));
-  if (void *source = gSource.field(onPlayer ? player : levelRenderer, offset)) return source;
+  if (matchedId)
+    if (void *source = matchedId->field(onPlayer ? player : levelRenderer, offset)) return source;
   static game::Retry retry(250, 4000);
   const int64_t now = game::steadyMs();
   if (!retry.due(now)) return nullptr;
-  for (const char *owner : {levelRenderer, player}) {
-    offset = gSource.find(owner, 0, 0x1000);
-    if (offset >= 0) {
-      onPlayer = owner == player;
-      retry.succeeded();
-      return gSource.field(owner, offset);
+  static VirtualIdentity legacySource{off::BlockSource_vtSetBlock};
+  legacySource.function = gSource.function;
+  for (const VirtualIdentity *id : {&gSourceGet, &gSource, &legacySource}) {
+    if (!id->function) continue;
+    for (const char *owner : {levelRenderer, player}) {
+      offset = id->find(owner, 0, 0x1000);
+      if (offset >= 0) {
+        onPlayer = owner == player;
+        matchedId = id;
+        retry.succeeded();
+        return id->field(owner, offset);
+      }
     }
   }
   retry.failed(now);
@@ -742,9 +754,7 @@ uintptr_t worldType(void *source, const std::array<int, 3> &cell) {
 unsigned chunkSlotOf(const void *getBlock) {
   uint32_t code[64];
   if (!safeRead(getBlock, code, sizeof(code))) return 0;
-  for (size_t i = 1; i < 64; ++i)
-    if (code[i] == 0xD63F0100 && (code[i - 1] & 0xFFC003FF) == 0xF9400108) return ((code[i - 1] >> 10) & 0xFFF) * 8;
-  return 0;
+  return game::decodeChunkSlot(code, std::size(code));
 }
 
 // Whether the chunk holding block column (x, z) is loaded. getBlock reads air from an unloaded chunk, so this is the only
@@ -785,7 +795,12 @@ void pumpCapture(const char *levelRenderer, const Vec3f &cam) {
   }
   const Capture::Reader read = [&](int x, int y, int z) {
     Capture::Cell cell;
-    if (job->chunkCheck && !chunkLoaded(source, job->chunkSlot, x, z)) return Capture::Cell{false, 0};
+    if (job->chunkCheck) {
+      const uint64_t ckey = (static_cast<uint64_t>(static_cast<uint32_t>(x >> 4)) << 32) | static_cast<uint32_t>(z >> 4);
+      auto [it, fresh] = job->chunkCache.try_emplace(ckey, false);
+      if (fresh) it->second = chunkLoaded(source, job->chunkSlot, x, z);
+      if (!it->second) return Capture::Cell{false, 0};
+    }
     cell.block = reinterpret_cast<uintptr_t>(gGetBlock(source, BlockPos{x, y, z})) & 0x00FFFFFFFFFFFFFFULL;
     return cell;
   };
@@ -1223,6 +1238,7 @@ bool install(pl::log::Logger &log, std::string &error) {
     *w.out = reinterpret_cast<void *>(addr);
     log.info("BE-Matica: {} at {:#x}", w.name, addr);
   }
+  gSourceGet.function = reinterpret_cast<void *>(gGetBlock);
   if (pl::memory::hook(renderLevel, reinterpret_cast<void *>(&renderLevelDetour), &origSlot) != 0 || !origSlot) {
     error = "could not hook world rendering";
     return false;
