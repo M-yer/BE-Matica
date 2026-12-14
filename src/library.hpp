@@ -1,9 +1,11 @@
 #pragma once
 
+#include "litematic.hpp"
 #include "mcstructure.hpp"
 #include "mesh.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -12,13 +14,23 @@
 
 namespace bematica {
 
+constexpr std::uintmax_t kMaxStructureFileSize = 500u << 20;
+
+// Free memory reported by /proc/meminfo in bytes, or 0 when unavailable.
+std::uintmax_t availableMemory();
+
 // All .mcstructure and .litematic files in the given folders and their subfolders (3 levels, hidden ones skipped), sorted by file name. A name found in an
 // earlier folder hides the same name in later ones. `unreadable` gets the folders that could not be listed.
 std::vector<std::filesystem::path> findStructures(const std::vector<std::filesystem::path> &dirs,
                                                   std::vector<std::filesystem::path> *unreadable = nullptr);
 
-// Reads a .mcstructure, or converts a .litematic in memory.
-bool loadStructureFile(const std::filesystem::path &file, Structure &out, std::string &error);
+// Reads a .mcstructure, or converts a .litematic in memory. `maxMemoryBytes` overrides the /proc/meminfo budget (0 = auto).
+bool loadStructureFile(const std::filesystem::path &file, Structure &out, std::string &error,
+                       size_t maxMemoryBytes = 0);
+
+// Reads and converts a .litematic file with the same size and free-memory guards as loadStructureFile.
+bool loadLitematicFile(const std::filesystem::path &file, Structure &out, LitematicInfo &info, std::string &error,
+                       size_t maxMemoryBytes = 0);
 
 struct Material {
   std::string name;  // without the "minecraft:" prefix

@@ -98,6 +98,16 @@ int main(int argc, char **argv) {
   CHECK(at(0, 0, 0) == "minecraft:white_wool");
   CHECK(at(1, 0, 0) == "minecraft:red_wool" && at(2, 0, 0) == "minecraft:red_wool" && at(3, 0, 0).empty());
   CHECK(at(0, 1, 0) == "minecraft:lime_wool" && at(0, 2, 0) == "minecraft:lime_wool");
+
+  // Memory guard on compressed .litematic: tiny decoded-size / structure budget must fail cleanly.
+  {
+    Structure guarded;
+    LitematicInfo ginfo;
+    std::string gerr;
+    const auto islandBytes = readFile(dir / "island.litematic");
+    CHECK(!loadLitematic(islandBytes, guarded, ginfo, gerr, 1024));
+    CHECK(gerr.find("memory") != std::string::npos);
+  }
   CHECK(at(0, 0, 1) == "minecraft:light_blue_wool" && at(0, 0, 2) == "minecraft:light_blue_wool" && at(0, 0, 3).empty());
   CHECK(at(1, 0, 1) == "minecraft:chest");
   const auto &chestState = demo.palette[demo.layers[0][demo.index(1, 0, 1)]];

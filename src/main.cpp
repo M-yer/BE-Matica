@@ -537,12 +537,10 @@ private:
 
   // Converts a Java Litematica schematic and keeps it as <name>.mcstructure next to the others.
   void importLitematicLocked(const std::string &path, const std::string &name) {
-    std::ifstream in(path, std::ios::binary);
-    const std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     Structure s;
     LitematicInfo info;
     std::string error;
-    if (!loadLitematic(data, s, info, error)) {
+    if (!loadLitematicFile(path, s, info, error)) {
       status_ = "Could not convert: " + error;
       return;
     }

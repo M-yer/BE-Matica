@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <new>
 #include <system_error>
 
 namespace bematica {
@@ -35,8 +36,6 @@ std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs, std::vec
   return files;
 }
 
-namespace {
-// Free memory in bytes, 0 when unknown.
 std::uintmax_t availableMemory() {
   std::ifstream in("/proc/meminfo");
   std::string key, unit;
@@ -46,34 +45,58 @@ std::uintmax_t availableMemory() {
   }
   return 0;
 }
-}  // namespace
 
-bool loadStructureFile(const fs::path &file, Structure &out, std::string &error) {
-  constexpr std::uintmax_t kMaxFileSize = 500u << 20;
+namespace {
+bool readStructureBytes(const fs::path &file, std::vector<uint8_t> &data, size_t &budget, std::string &error,
+                        size_t maxMemoryBytes) {
   std::error_code ec;
   const auto size = fs::file_size(file, ec);
   if (ec) {
     error = "cannot read file";
     return false;
   }
-  if (size > kMaxFileSize) {
+  if (size > kMaxStructureFileSize) {
     error = "file larger than 500 MB";
     return false;
   }
+  const auto available = availableMemory();
+  budget = maxMemoryBytes ? maxMemoryBytes : static_cast<size_t>(available / 3);
   // Reading needs the file plus the parsed blocks in memory. Android kills the game rather than failing an allocation.
-  if (const auto available = availableMemory(); available && size > available / 3) {
-    error = "not enough free memory for this file (" + std::to_string(size >> 20) + " MB). Close other apps or use a smaller one";
+  if (budget && size > budget) {
+    error = "not enough free memory for this file (" + std::to_string(std::max<std::uintmax_t>(1, size >> 20)) +
+            " MB). Close other apps or use a smaller one";
     return false;
   }
   std::ifstream in(file, std::ios::binary);
-  std::vector<uint8_t> data(size);
-  if (!in.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(size))) {
+  try {
+    data.resize(size);
+  } catch (const std::bad_alloc &) {
+    error = "not enough free memory for this file";
+    return false;
+  }
+  if (size && !in.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(size))) {
     error = "cannot read file";
     return false;
   }
-  if (file.extension() != ".litematic") return loadMcstructure(data, out, error);
+  return true;
+}
+}  // namespace
+
+bool loadStructureFile(const fs::path &file, Structure &out, std::string &error, size_t maxMemoryBytes) {
+  std::vector<uint8_t> data;
+  size_t budget = 0;
+  if (!readStructureBytes(file, data, budget, error, maxMemoryBytes)) return false;
+  if (file.extension() != ".litematic") return loadMcstructure(data, out, error, budget);
   LitematicInfo info;
-  return loadLitematic(data, out, info, error);
+  return loadLitematic(data, out, info, error, budget);
+}
+
+bool loadLitematicFile(const fs::path &file, Structure &out, LitematicInfo &info, std::string &error,
+                       size_t maxMemoryBytes) {
+  std::vector<uint8_t> data;
+  size_t budget = 0;
+  if (!readStructureBytes(file, data, budget, error, maxMemoryBytes)) return false;
+  return loadLitematic(data, out, info, error, budget);
 }
 
 std::vector<Material> countMaterials(const Structure &s) {

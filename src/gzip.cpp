@@ -1,5 +1,7 @@
 #include "gzip.hpp"
 
+#include <algorithm>
+#include <new>
 #include <zlib.h>
 
 namespace bematica {
@@ -15,21 +17,31 @@ bool gunzip(std::span<const uint8_t> in, std::vector<uint8_t> &out, size_t maxOu
   z.avail_in = static_cast<uInt>(in.size());
   out.clear();
   int rc = Z_OK;
-  while (rc == Z_OK) {
-    if (out.size() >= maxOut) {
-      inflateEnd(&z);
-      error = "file too large once unpacked";
-      return false;
+  try {
+    while (rc == Z_OK) {
+      if (out.size() >= maxOut) {
+        inflateEnd(&z);
+        out.clear();
+        error = "file too large once unpacked";
+        return false;
+      }
+      const size_t done = out.size();
+      const size_t step = std::clamp<size_t>(done ? done : in.size() * 2, 1u << 16, 16u << 20);
+      out.resize(std::min(maxOut, done + step));
+      z.next_out = out.data() + done;
+      z.avail_out = static_cast<uInt>(out.size() - done);
+      rc = inflate(&z, Z_NO_FLUSH);
+      out.resize(out.size() - z.avail_out);
     }
-    const size_t done = out.size();
-    out.resize(std::min(maxOut, done + std::max<size_t>(in.size() * 4, 1 << 16)));
-    z.next_out = out.data() + done;
-    z.avail_out = static_cast<uInt>(out.size() - done);
-    rc = inflate(&z, Z_NO_FLUSH);
-    out.resize(out.size() - z.avail_out);
+  } catch (const std::bad_alloc &) {
+    inflateEnd(&z);
+    out.clear();
+    error = "not enough free memory to unpack file";
+    return false;
   }
   inflateEnd(&z);
   if (rc != Z_STREAM_END) {
+    out.clear();
     error = "file is damaged (decompression failed)";
     return false;
   }

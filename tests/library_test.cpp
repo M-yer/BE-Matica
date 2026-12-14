@@ -26,6 +26,28 @@ int main() {
   assert((names == std::vector<std::string>{"a.mcstructure", "b.litematic", "c.mcstructure"}));
   assert(files[0].parent_path() == own);
   assert(unreadable.size() == 1 && unreadable[0] == root / "missing");
+
+  // Memory guards: decoded volume and file size must fail cleanly when exceeding budget.
+  bematica::Structure big;
+  big.size = {16, 16, 16};  // 4096 cells -> 32 KiB for 2 layers
+  big.palette.push_back({"minecraft:stone", bematica::nbt::makeCompound(), 18168865});
+  big.layers[0].assign(big.volume(), 0);
+  big.layers[1].assign(big.volume(), -1);
+  const auto bigBytes = bematica::saveMcstructure(big);
+  const fs::path bigFile = root / "big.mcstructure";
+  {
+    std::ofstream out(bigFile, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(bigBytes.data()), static_cast<std::streamsize>(bigBytes.size()));
+  }
+  bematica::Structure loaded;
+  std::string err;
+  assert(!bematica::loadMcstructure(bigBytes, loaded, err, 1024));
+  assert(err.find("memory") != std::string::npos);
+  assert(!bematica::loadStructureFile(bigFile, loaded, err, 1024));
+  assert(err.find("memory") != std::string::npos);
+  assert(bematica::loadStructureFile(bigFile, loaded, err, 1u << 20));
+  assert(loaded.volume() == big.volume());
+
   fs::remove_all(root);
   std::puts("Library tests passed");
 }

@@ -18,6 +18,7 @@ struct LitematicInfo {
 
 // Converts a Litematica schematic (gzipped Java NBT) into a Bedrock structure. All regions are
 // merged into one box. Block entity contents (chest items, sign text) and entities are not carried over.
-bool loadLitematic(std::span<const uint8_t> data, Structure &out, LitematicInfo &info, std::string &error);
+bool loadLitematic(std::span<const uint8_t> data, Structure &out, LitematicInfo &info, std::string &error,
+                   size_t maxMemoryBytes = 0);
 
 }  // namespace bematica

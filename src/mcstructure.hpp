@@ -31,7 +31,7 @@ struct Structure {
   size_t volume() const { return static_cast<size_t>(size[0]) * size[1] * size[2]; }
 };
 
-bool loadMcstructure(std::span<const uint8_t> data, Structure &out, std::string &error);
+bool loadMcstructure(std::span<const uint8_t> data, Structure &out, std::string &error, size_t maxMemoryBytes = 0);
 
 // .mcstructure bytes for `s`, loadable by a Bedrock structure block.
 std::vector<uint8_t> saveMcstructure(const Structure &s);
