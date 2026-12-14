@@ -129,8 +129,9 @@ void MaterialsPanel::setContent(std::string title, std::vector<Material> materia
 
 void MaterialsPanel::setMaterials(std::vector<Material> materials) {
   std::lock_guard lock(mu_);
+  if (materials == materials_) return;
   materials_ = std::move(materials);
-  redrawLocked();
+  if (visible_ && open_ && !collapsed_ && tab_ == Tab::Blocks) redrawLocked();
 }
 
 void MaterialsPanel::setScope(bool visibleOnly) {

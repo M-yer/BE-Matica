@@ -135,36 +135,53 @@ std::vector<Material> countMaterials(const Structure &s) {
 std::vector<Material> materialProgress(const Structure &s, const std::array<int, 3> &origin, const View &view,
                                        bool visibleOnly, const std::unordered_set<uint64_t> &placed,
                                        const std::map<std::string, size_t> *inventory) {
-  const auto names = [&](size_t k) {
-    std::string name = s.palette[k].name;
-    if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
-    return name == "air" || name == "structure_void" ? std::string() : name;
-  };
-  int y0 = 0, y1 = s.size[1] - 1;
-  if (visibleOnly && view.layers != View::Layers::All) {
-    y1 = std::min(y1, view.layer);
-    if (view.layers == View::Layers::Single) y0 = std::max(0, view.layer);
+  const size_t palSize = s.palette.size();
+  std::vector<size_t> perEntry(palSize), builtPerEntry(palSize);
+  const bool allLayers = !visibleOnly || view.layers == View::Layers::All;
+  if (allLayers) {
+    for (const auto &layer : s.layers)
+      for (int32_t idx : layer)
+        if (idx >= 0 && static_cast<size_t>(idx) < palSize) ++perEntry[idx];
+  } else {
+    const int y0 = view.layers == View::Layers::Single ? std::max(0, view.layer) : 0;
+    const int y1 = std::min(s.size[1] - 1, view.layer);
+    const int sx = s.size[0], sz = s.size[2];
+    if (y0 <= y1) {
+      for (const auto &layer : s.layers) {
+        if (layer.size() < s.volume()) continue;
+        for (int x = 0; x < sx; ++x)
+          for (int y = y0; y <= y1; ++y) {
+            const int32_t *row = &layer[s.index(x, y, 0)];
+            for (int z = 0; z < sz; ++z)
+              if (const int32_t idx = row[z]; idx >= 0 && static_cast<size_t>(idx) < palSize) ++perEntry[idx];
+          }
+      }
+    }
   }
-  std::map<std::string, Material> byName;
-  for (const auto &layer : s.layers)
-    for (int x = 0; x < s.size[0]; ++x)
-      for (int y = y0; y <= y1; ++y)
-        for (int z = 0; z < s.size[2]; ++z)
-          if (const int32_t idx = layer[s.index(x, y, z)]; idx >= 0)
-            if (std::string name = names(idx); !name.empty()) ++byName[name].count;
   View all = view;
   all.layers = View::Layers::All;
-  std::map<std::string, size_t> built;
+  const View &checkView = visibleOnly ? view : all;
   for (uint64_t key : placed) {
-    const auto cell = unpackWorld(key);
-    const int32_t idx = expectedAt(s, origin, visibleOnly ? view : all, cell);
-    if (idx >= 0)
-      if (std::string name = names(idx); !name.empty()) ++built[name];
+    const int32_t idx = expectedAt(s, origin, checkView, unpackWorld(key));
+    if (idx >= 0 && static_cast<size_t>(idx) < palSize) ++builtPerEntry[idx];
+  }
+  std::map<std::string, Material> byName;
+  std::map<std::string, size_t> builtByName;
+  for (size_t k = 0; k < palSize; ++k) {
+    if (!perEntry[k] && !builtPerEntry[k]) continue;
+    std::string name = s.palette[k].name;
+    if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
+    if (name == "air" || name == "structure_void") continue;
+    if (perEntry[k]) byName[name].count += perEntry[k];
+    if (builtPerEntry[k]) builtByName[name] += builtPerEntry[k];
   }
   std::vector<Material> out;
+  out.reserve(byName.size());
   for (auto &[name, m] : byName) {
     m.name = name;
-    m.missing = m.count - std::min(m.count, built[name]);
+    const auto bit = builtByName.find(name);
+    const size_t built = bit == builtByName.end() ? 0 : bit->second;
+    m.missing = m.count - std::min(m.count, built);
     std::string item = itemmap::itemFor("minecraft:" + name);
     if (item.empty()) item = "minecraft:" + name;
     if (inventory) {

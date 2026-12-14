@@ -44,6 +44,7 @@ struct Material {
   size_t missing = 0;     // needed and not built correctly in the world yet (materialProgress only)
   size_t have = 0;        // in the player's inventory (materialProgress only)
   bool haveKnown = false; // false when the inventory could not be read
+  bool operator==(const Material &) const = default;
 };
 
 // Blocks needed to build the structure, most-used first. Air and structure voids are left out.

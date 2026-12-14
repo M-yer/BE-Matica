@@ -2,6 +2,7 @@
 #include "library.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 
@@ -71,6 +72,47 @@ int main() {
     std::ifstream in(logPath);
     std::string content((std::istreambuf_iterator<char>(in)), {});
     assert(content.find("[I] startup line 11 payload") != std::string::npos);
+  }
+
+  // Benchmark & correctness of materialProgress on a 131k-block structure with 50k placed cells (BUG-03b).
+  {
+    bematica::Structure large;
+    large.size = {128, 16, 64};  // 131,072 cells
+    const char *blocks[] = {"minecraft:stone", "minecraft:oak_planks", "minecraft:cobblestone", "minecraft:oak_stairs",
+                            "minecraft:spruce_planks", "minecraft:glass", "minecraft:bricks", "minecraft:deepslate"};
+    for (const char *b : blocks) large.palette.push_back({b, bematica::nbt::makeCompound(), 18168865});
+    large.layers[0].resize(large.volume());
+    large.layers[1].assign(large.volume(), -1);
+    for (size_t i = 0; i < large.volume(); ++i) large.layers[0][i] = static_cast<int32_t>(i % 8);
+    std::unordered_set<uint64_t> placed;
+    placed.reserve(50000);
+    const std::array<int, 3> origin{100, 64, -50};
+    for (int x = 0; x < 128 && placed.size() < 50000; ++x)
+      for (int y = 0; y < 16 && placed.size() < 50000; ++y)
+        for (int z = 0; z < 64 && placed.size() < 50000; ++z)
+          placed.insert(bematica::packWorld(origin[0] + x, origin[1] + y, origin[2] + z));
+    const std::map<std::string, size_t> inv{{"minecraft:stone", 512}, {"minecraft:oak_planks", 64}};
+    bematica::View view;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto allMats = bematica::materialProgress(large, origin, view, false, placed, &inv);
+    const auto msAll = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    assert(allMats.size() == 8);
+    size_t sumCount = 0, sumMissing = 0;
+    for (const auto &m : allMats) {
+      sumCount += m.count;
+      sumMissing += m.missing;
+      assert(m.haveKnown);
+      if (m.name == "stone") assert(m.have == 512);
+    }
+    assert(sumCount == 131072 && sumMissing == 131072 - 50000);
+    view.layers = bematica::View::Layers::Single;
+    view.layer = 3;
+    const auto layerMats = bematica::materialProgress(large, origin, view, true, placed, &inv);
+    size_t layerCount = 0;
+    for (const auto &m : layerMats) layerCount += m.count;
+    assert(layerCount == 128 * 64);
+    std::printf("materialProgress 131k blocks / 50k placed: %lld ms\n", static_cast<long long>(msAll));
+    assert(msAll < 200);
   }
 
   fs::remove_all(root);

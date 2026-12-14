@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cerrno>
 #include <cstdlib>
@@ -71,6 +73,7 @@ public:
   }
 
   ~Mod() {
+    stopMaterialWorker();
     if (mapArtWorker_.joinable()) mapArtWorker_.join();
   }
 
@@ -82,6 +85,7 @@ public:
   bool enable(pl::mod::ModContext &ctx) {
     ctx_ = &ctx;
     mapArtClosing_ = false;
+    startMaterialWorker();
     structuresDir_ = appStorageDir() / "BE-Matica" / "structures";
     std::error_code ec;
     fs::create_directories(structuresDir_, ec);
@@ -196,6 +200,7 @@ public:
           hologram::setView(view_);
           saveSettingsLocked();
           panel_.toast("Layer " + std::to_string(view_.layer) + " done, now layer " + std::to_string(view_.layer + 1));
+          if (scopeVisible_) refreshMaterialsLocked();
           publishLocked();
         },
         [this](bool ok, const std::string &error) {
@@ -244,6 +249,7 @@ public:
     hologram::setVerifyListener(nullptr);
     oreui::shutdown();
     hologram::setInventoryListener(nullptr);
+    stopMaterialWorker();
     hologram::setSelection({}, {});
     hologram::setOriginListener(nullptr);
     hologram::setLookListener(nullptr);
@@ -502,6 +508,7 @@ private:
       if (view_.layers == View::Layers::All) view_.layers = View::Layers::Single;
       hologram::setView(view_);
       saveSettingsLocked();
+      if (scopeVisible_) refreshMaterialsLocked();
       publishLocked();  // keeps the layer slider in step with the buttons
       return true;
     } else {
@@ -510,6 +517,7 @@ private:
     hologram::setView(view_);
     saveSettingsLocked();
     syncLayerLocked();
+    if (scopeVisible_) refreshMaterialsLocked();
     return true;
   }
 
@@ -832,6 +840,7 @@ private:
     unpowerBlocks(s);
     original_ = std::make_shared<const Structure>(std::move(s));
     loadedName_ = name;
+    ++matGen_;
     // Substitutions belong to one placement: only a restored placement (`view` given) keeps them.
     if (!view) subs_.clear();
     originalNames_.clear();
@@ -859,6 +868,7 @@ private:
 
   // Shows the substituted structure in place: same origin and view, Easy Place and progress follow it.
   void resubLocked() {
+    ++matGen_;
     applySubsLocked();
     panel_.setContent(loadedName_.substr(0, loadedName_.rfind('.')), unbuilt(materials_));
     lastPct_ = -1;
@@ -885,13 +895,74 @@ private:
     return materials;
   }
 
-  // The panel's block list with how much is missing in the world and in the player's inventory, for its scope.
+  // Schedules a material-list refresh on the background worker so the render thread never walks the structure.
   void refreshMaterialsLocked() {
     if (loadedName_.empty() || !loaded_) return;
-    auto mats = materialProgress(*loaded_, origin_, view_, scopeVisible_, hologram::placedCells(),
-                                 haveInventory_ ? &inventory_ : nullptr);
-    for (auto &m : mats) m.was = wasLocked(m.name);
-    panel_.setMaterials(std::move(mats));
+    {
+      std::lock_guard mlock(matMu_);
+      matDirty_ = true;
+    }
+    matCv_.notify_one();
+  }
+
+  void startMaterialWorker() {
+    stopMaterialWorker();
+    {
+      std::lock_guard mlock(matMu_);
+      matStop_ = false;
+      matDirty_ = false;
+    }
+    matWorker_ = std::thread([this] { materialWorkerLoop(); });
+  }
+
+  void stopMaterialWorker() {
+    {
+      std::lock_guard mlock(matMu_);
+      matStop_ = true;
+    }
+    matCv_.notify_all();
+    if (matWorker_.joinable()) matWorker_.join();
+  }
+
+  void materialWorkerLoop() {
+    while (true) {
+      {
+        std::unique_lock mlock(matMu_);
+        matCv_.wait(mlock, [this] { return matDirty_ || matStop_; });
+        if (matStop_) return;
+        matDirty_ = false;
+      }
+      std::shared_ptr<const Structure> s;
+      std::array<int, 3> origin{};
+      View view;
+      bool scope = false;
+      std::optional<std::map<std::string, size_t>> inv;
+      std::vector<std::string> origNames;
+      std::vector<std::pair<std::string, std::string>> subs;
+      uint64_t gen = 0;
+      {
+        std::lock_guard lock(mu_);
+        if (loadedName_.empty() || !loaded_) continue;
+        s = loaded_;
+        origin = origin_;
+        view = view_;
+        scope = scopeVisible_;
+        if (haveInventory_) inv = inventory_;
+        origNames = originalNames_;
+        subs = subs_;
+        gen = matGen_;
+      }
+      const auto placed = hologram::placedCells();
+      auto mats = materialProgress(*s, origin, view, scope, placed, inv ? &*inv : nullptr);
+      for (auto &m : mats) m.was = wasFor(origNames, subs, m.name);
+      {
+        std::lock_guard lock(mu_);
+        if (gen == matGen_) panel_.setMaterials(std::move(mats));
+      }
+      std::unique_lock mlock(matMu_);
+      matCv_.wait_for(mlock, std::chrono::milliseconds(150), [this] { return matStop_; });
+      if (matStop_) return;
+    }
   }
 
   // --- Capture: a box of the world saved as a .mcstructure ---
@@ -1064,16 +1135,19 @@ private:
   }
 
   // The original blocks that now show as `name`, e.g. "smooth_stone" for a cobblestone that replaced it.
-  std::string wasLocked(const std::string &name) const {
+  static std::string wasFor(const std::vector<std::string> &originalNames,
+                            const std::vector<std::pair<std::string, std::string>> &subs, const std::string &name) {
     std::string was;
-    for (const auto &orig : originalNames_) {
+    for (const auto &orig : originalNames) {
       std::string now = orig;
-      for (const auto &[from, to] : subs_)
+      for (const auto &[from, to] : subs)
         if (now == from) now = to;
       if (now == name && orig != name) was += (was.empty() ? "" : ", ") + orig;
     }
     return was;
   }
+
+  std::string wasLocked(const std::string &name) const { return wasFor(originalNames_, subs_, name); }
 
   // The panel's Substitute view. Returns false if `key` isn't one of its keys.
   bool onSubstituteLocked(std::string_view key, std::string_view value) {
@@ -1425,6 +1499,12 @@ private:
   std::thread mapArtWorker_;
   bool creatingMapArt_ = false;
   bool mapArtClosing_ = false;
+  std::thread matWorker_;
+  std::mutex matMu_;
+  std::condition_variable matCv_;
+  bool matDirty_ = false;
+  bool matStop_ = false;
+  uint64_t matGen_ = 0;
   fs::path structuresDir_;
   fs::path folderDir_;  // extra schematics folder (set in game, else the launcher setting); empty for none
   // Recursive: the launcher may call back into onSetting while a settings page is being set.
