@@ -35,6 +35,12 @@ std::vector<uint8_t> glyphCodes(const Font &f, std::string_view s) {
       out.insert(out.end(), 3, uint8_t{'.'});
       return;
     }
+    if (cp == 0x2192) {
+      out.push_back(f.width['-'] ? uint8_t{'-'} : uint8_t{'?'});
+      out.push_back(f.width['>'] ? uint8_t{'>'} : uint8_t{'?'});
+      return;
+    }
+    if (cp == 0x2013 || cp == 0x2014) cp = '-';
     if (cp == 0x2713) cp = '+';
     else if (cp == 0xB0) cp = 0xF8;
     if (cp >= 256 || (cp != ' ' && f.width[cp] == 0)) cp = '?';

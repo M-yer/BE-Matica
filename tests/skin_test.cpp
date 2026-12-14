@@ -32,6 +32,8 @@ Font makeFont() {
   cell('i', 0, 0);
   for (int x = 0; x < 3; ++x) cell('?', x, 7);
   cell('.', 0, 6);
+  for (int x = 0; x < 3; ++x) cell('-', x, 3);
+  for (int x = 0; x < 3; ++x) cell('>', x, 3);
   Font f;
   CHECK(buildFont(std::move(sheet), f));
   return f;
@@ -51,6 +53,8 @@ int main() {
   CHECK(textWidth(f, codes) == 6 + 4 + 2 + 4 - 1);  // no spacing after the last glyph
   CHECK(textWidth(f, glyphCodes(f, "")) == 0);
   CHECK(glyphCodes(f, "\xE2\x80\xA6").size() == 3);                     // "…" becomes "..."
+  CHECK((glyphCodes(f, "\xE2\x86\x92") == std::vector<uint8_t>{'-', '>'}));  // "→" becomes "->"
+  CHECK((glyphCodes(f, "\xE2\x80\x93") == std::vector<uint8_t>{'-'}));       // "–" becomes "-"
   CHECK((glyphCodes(f, "\xE2\x9C\x93") == std::vector<uint8_t>{'?'}));  // no '+' in this sheet, so '?'
   CHECK((glyphCodes(f, "\xC3\xA9") == std::vector<uint8_t>{'?'}));      // multi-byte char counts once
 

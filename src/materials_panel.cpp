@@ -115,6 +115,8 @@ bool MaterialsPanel::onKey(const pl::input::KeyEvent &e) {
 void MaterialsPanel::shutdown() {
   std::lock_guard lock(mu_);
   visible_ = false;
+  activePointer_ = -1;
+  dragged_ = movingPanel_ = movingButton_ = false;
   redrawLocked();
 }
 
@@ -143,6 +145,10 @@ void MaterialsPanel::setScope(bool visibleOnly) {
 void MaterialsPanel::setVisible(bool visible) {
   std::lock_guard lock(mu_);
   visible_ = visible;
+  if (!visible_) {
+    activePointer_ = -1;
+    dragged_ = movingPanel_ = movingButton_ = false;
+  }
   redrawLocked();
 }
 
@@ -215,7 +221,18 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
   std::string key, value;  // a tapped control, run once the lock is released
   {
     std::lock_guard lock(mu_);
+    // Re-lay out if the HUD surface changed size since the last draw (startup 0x0 or orientation change).
+    if (visible_) {
+      const auto surface = mm::getHudSurfaceSize();
+      if (surface.width > 0 && surface.height > 0 && (surface.width != lastSw_ || surface.height != lastSh_))
+        redrawLocked();
+    }
     const int action = e.action & 0xff;
+    // Android ACTION_DOWN always starts a fresh gesture; clear any stale pointer left by an interrupted stream.
+    if (action == kDown) {
+      activePointer_ = -1;
+      dragged_ = movingPanel_ = movingButton_ = false;
+    }
     if (activePointer_ < 0) {
       // On menus the panel is not drawn, so it must not take taps (it swallowed the worlds list's "build test" row).
       // Without the world hook the panel is drawn everywhere, so it takes its taps everywhere too.
@@ -234,13 +251,17 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
     }
     if (e.pointerId != activePointer_) return onButtonLocked(e.x, e.y) || insideLocked(e.x, e.y);
 
+    const float slop = std::max(12.0f, row_ * 0.45f);
     if (action == kMove) {
-      if (std::hypot(e.x - downX_, e.y - downY_) > row_ * 0.3f) dragged_ = true;
+      const bool canDrag = movingButton_ || movingPanel_ || (tab_ == Tab::Blocks && downY_ > listTop_);
+      if (canDrag && std::hypot(e.x - downX_, e.y - downY_) > slop) dragged_ = true;
       if (dragged_ && movingButton_) {
         bx_ += e.x - lastX_, by_ += e.y - lastY_;
+        userMovedButton_ = true;
         redrawLocked();
       } else if (dragged_ && movingPanel_) {
         px_ += e.x - lastX_, py_ += e.y - lastY_;
+        userMovedPanel_ = true;
         redrawLocked();
       } else if (dragged_ && tab_ == Tab::Blocks && downY_ > listTop_) {
         scroll_ -= e.y - lastY_;
@@ -261,8 +282,12 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
       redrawLocked();
       return true;
     }
-    for (const auto &c : controls_)
-      if (e.x >= c.x && e.x <= c.x + c.w && e.y >= c.y && e.y <= c.y + c.h) key = c.key, value = c.value;
+    auto hitAt = [&](float tx, float ty) {
+      for (const auto &c : controls_)
+        if (tx >= c.x && tx <= c.x + c.w && ty >= c.y && ty <= c.y + c.h) key = c.key, value = c.value;
+    };
+    hitAt(e.x, e.y);
+    if (key.empty() && std::hypot(e.x - downX_, e.y - downY_) <= slop) hitAt(downX_, downY_);
     // Panel-only buttons start with '_' and never reach the mod.
     if (key == "_tab") {
       tab_ = value == "blocks" ? Tab::Blocks : Tab::Move;
@@ -336,7 +361,10 @@ constexpr uint32_t kInk = 0xFF404040, kInkGreen = 0xFF1C6B1C, kSkinDim = 0xFFAAA
 constexpr uint32_t kSkinCount = 0xFFD0D0D0;  // counts under the names: brighter than kSkinDim to read on the stripes
 
 void rect(std::vector<mm::DrawCommand> &cmds, float x, float y, float w, float h, uint32_t color) {
-  cmds.push_back({.type = mm::DrawCommandType::RectFilled, .x = x, .y = y, .w = w, .h = h, .color = color});
+  mm::DrawCommand cmd;
+  cmd.type = mm::DrawCommandType::RectFilled;
+  cmd.x = x; cmd.y = y; cmd.w = w; cmd.h = h; cmd.color = color;
+  cmds.push_back(std::move(cmd));
 }
 
 // The overlay has no rounded rectangle, so each corner is built from four slices of a quarter circle.
@@ -366,8 +394,10 @@ void text(std::vector<mm::DrawCommand> &cmds, float x, float y, float size, uint
     const int scale = skin::textScale(size);
     return skin::drawText(cmds, x, y + (size - skin::lineHeight(scale)) / 2, scale, color, s, color != kInk && color != kInkGreen);
   }
-  cmds.push_back({.type = mm::DrawCommandType::Text, .x = x, .y = y + size * 0.85f, .color = color, .size = size,
-                  .text = std::move(s)});
+  mm::DrawCommand cmd;
+  cmd.type = mm::DrawCommandType::Text;
+  cmd.x = x; cmd.y = y + size * 0.85f; cmd.color = color; cmd.size = size; cmd.text = std::move(s);
+  cmds.push_back(std::move(cmd));
 }
 
 // Rough width of a label; multi-byte UTF-8 characters count once.
@@ -411,8 +441,11 @@ void icon(std::vector<mm::DrawCommand> &cmds, Icon which, float x, float y, floa
   const float px = std::round(s * 0.6f);
   const std::string id = icons::image(which, static_cast<int>(px), color);
   if (id.empty()) return;
-  cmds.push_back({.type = mm::DrawCommandType::Image, .x = std::round(x + (s - px) / 2), .y = std::round(y + (s - px) / 2),
-                  .w = px, .h = px, .color = 0xFFFFFFFF, .imageId = id});
+  mm::DrawCommand cmd;
+  cmd.type = mm::DrawCommandType::Image;
+  cmd.x = std::round(x + (s - px) / 2); cmd.y = std::round(y + (s - px) / 2);
+  cmd.w = px; cmd.h = px; cmd.color = 0xFFFFFFFF; cmd.imageId = id;
+  cmds.push_back(std::move(cmd));
 }
 
 }  // namespace
@@ -422,6 +455,8 @@ void MaterialsPanel::redrawLocked() {
   controls_.clear();
   const auto surface = mm::getHudSurfaceSize();
   const float sh = surface.height > 0 ? surface.height : 1080, sw = surface.width > 0 ? surface.width : 2400;
+  lastSw_ = surface.width > 0 ? surface.width : sw;
+  lastSh_ = surface.height > 0 ? surface.height : sh;
   if (visible_) {
     const bool sk = skin::available(), light = sk && !skin::oreUi();  // light: the grey Minecraft panel
     const uint32_t accent = sk ? kSkinAccent : kAccent, dim = sk ? kSkinDim : kDim;  // on buttons and in wells
@@ -431,20 +466,22 @@ void MaterialsPanel::redrawLocked() {
     const float font = sh * 0.032f, pad = font * 0.5f, ctrlH = font * 2.3f;
     row_ = font * 1.55f;
     headerH_ = font * 2.4f;
-    w_ = font * (sk ? 22 : 17);  // the pixel font is wider
-    if (px_ < 0) px_ = sw * 0.21f, py_ = sh * 0.12f;  // right of the launcher's own buttons at the top left
-    px_ = std::clamp(px_, 0.0f, sw - w_);
-    py_ = std::clamp(py_, 0.0f, sh - headerH_);
+    w_ = std::min(sw * 0.94f, font * (sk ? 22 : 17));  // the pixel font is wider; never exceed the screen
+    if (px_ < 0 || !userMovedPanel_) px_ = sw * 0.21f, py_ = sh * 0.12f;  // right of the launcher's own buttons at the top left
+    px_ = std::clamp(px_, 0.0f, std::max(0.0f, sw - w_));
+    py_ = std::clamp(py_, 0.0f, std::max(0.0f, sh - headerH_));
     x_ = px_, y_ = py_;
     const float radius = font * 0.45f, edge = std::max(1.0f, std::round(font * 0.06f));
 
-    auto button = [&](float bx, float by, float bw, float bh, const std::string &label, const char *key,
-                      const char *value, bool active) {
+    auto button = [&](float bx, float by, float bw, float bh, const std::string &label, std::string key,
+                      std::string value, bool active) {
       if (!skinBox(cmds, active ? skin::Box::ButtonOn : skin::Box::Button, bx, by, bw, bh, font))
         card(cmds, bx, by, bw, bh, radius, edge, active ? kActiveFill : kButton, active ? kActiveFill : kBorder);
-      if (!label.empty())
-        text(cmds, bx + (bw - textWidth(label, font)) / 2, by + (bh - font) / 2, font, active && !sk ? kAccent : kText, label);
-      controls_.push_back({bx, by, bw, bh, key, value});
+      if (!label.empty()) {
+        const std::string fitted = fitText(label, font, std::max(0.0f, bw - pad));
+        text(cmds, bx + (bw - textWidth(fitted, font)) / 2, by + (bh - font) / 2, font, active && !sk ? kAccent : kText, fitted);
+      }
+      controls_.push_back({bx, by, bw, bh, std::move(key), std::move(value)});
     };
 
     // Body first, so the header is drawn over it.
@@ -454,7 +491,10 @@ void MaterialsPanel::redrawLocked() {
       float yy = top;
       if (tab_ == Tab::Move) {
         // D-pad moves along the player's view (up = forward, left = their left); the column on the right moves along Y.
-        const float c = ctrlH * 1.15f, gap = pad * 0.5f, split = pad * 4;
+        const float gap = pad * 0.5f;
+        const float wantC = std::max(ctrlH * 1.15f, textWidth("Here", font) + pad * 1.6f);
+        const float c = std::min(wantC, (w_ - pad * 2 - gap * 2 - pad * 1.5f) / 4);
+        const float split = std::min(pad * 4, std::max(pad * 1.5f, w_ - pad * 2 - c * 4 - gap * 2));
         const float dx = x_ + (w_ - (c * 4 + gap * 2 + split)) / 2;
         auto arrow = [&](float bx, float by, Icon which, const char *key) {
           button(bx, by, c, c, "", key, "", false);
@@ -525,7 +565,8 @@ void MaterialsPanel::redrawLocked() {
           card(cmds, boxX, yy, boxW, ctrlH, radius, edge, kWell, typing_ ? kAccent : kBorder);
         controls_.push_back({boxX, yy, boxW, ctrlH, "_search", ""});
         const std::string shown = search_.empty() && !typing_ ? "Search blocks..." : search_ + (typing_ ? "_" : "");
-        text(cmds, boxX + font * 0.6f, yy + (ctrlH - font) / 2, font, search_.empty() && !typing_ ? dim : kText, shown);
+        text(cmds, boxX + font * 0.6f, yy + (ctrlH - font) / 2, font, search_.empty() && !typing_ ? dim : kText,
+             fitText(shown, font, std::max(0.0f, boxW - font * 1.2f)));
         yy += ctrlH + pad;
         listTop_ = yy;
         listBottom_ = listTop_ + row_ * 5;
@@ -544,7 +585,7 @@ void MaterialsPanel::redrawLocked() {
           if (ry + row_ > listBottom_) break;
           if (k % 2) rect(cmds, wellX, ry, wellW, row_, kStripe);
           text(cmds, wellX + font * 0.5f, ry + (row_ - font) / 2, font, kText, fitText(displayName(results_[k]), font, wellW - font * 1.5f));
-          controls_.push_back({wellX, ry, wellW, row_, "_pick", results_[k].c_str()});
+          controls_.push_back({wellX, ry, wellW, row_, "_pick", results_[k]});
         }
         yy = listBottom_ + pad;
         const int n = substituted ? 3 : 2;
@@ -562,7 +603,7 @@ void MaterialsPanel::redrawLocked() {
         const std::string title = title_.empty() ? "No structure loaded"
                                                  : title_ + "   " + std::to_string(done_.size()) + "/" +
                                                        std::to_string(materials_.size());
-        text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, ink, title);
+        text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, ink, fitText(title, font, std::max(0.0f, w_ - pad * 4)));
         yy += row_ + pad;
         button(x_ + pad, yy, half, ctrlH, "Hide done", "_hidedone", "", hideDone_);
         button(x_ + pad * 2 + half, yy, half, ctrlH, scopeVisible_ ? "Shown layers" : "Whole build", "scope",
@@ -595,30 +636,59 @@ void MaterialsPanel::redrawLocked() {
                fitText((done ? "\xE2\x9C\x93 " : "") + displayName(materials_[k].name) + (materials_[k].was.empty() ? "" : " *"),
                        font, dotsX - nameX - font * 0.3f));
           // "5134 = 2 [shulker] + 26s + 14": full shulker boxes, full stacks, then loose blocks.
+          const float rowMaxW = std::max(0.0f, dotsX - nameX - font * 0.3f);
           const size_t n = materials_[k].count;
           const int stack = itemmap::stackSize(materials_[k].name);
           const itemmap::Breakdown b = itemmap::breakdown(n, stack);
-          std::string head = std::to_string(n), tail;
-          if ((stack > 1 && n >= static_cast<size_t>(stack)) || b.shulkers) {
-            head += " = ";
-            if (b.shulkers) head += std::to_string(b.shulkers);
-            if (b.stacks) tail += (b.shulkers ? " + " : "") + std::to_string(b.stacks) + "s";
-            if (b.rest) tail += (b.shulkers || b.stacks ? " + " : "") + std::to_string(b.rest);
+          auto formatBreakdown = [&](bool compact) {
+            std::string h = std::to_string(n), t;
+            if ((stack > 1 && n >= static_cast<size_t>(stack)) || b.shulkers) {
+              const char *eq = compact ? "=" : " = ";
+              const char *plus = compact ? "+" : " + ";
+              h += eq;
+              if (b.shulkers) h += std::to_string(b.shulkers);
+              if (b.stacks) t += (b.shulkers ? plus : "") + std::to_string(b.stacks) + "s";
+              if (b.rest) t += (b.shulkers || b.stacks ? plus : "") + std::to_string(b.rest);
+            }
+            return std::pair<std::string, std::string>(std::move(h), std::move(t));
+          };
+          auto [head, tail] = formatBreakdown(false);
+          float boxW = b.shulkers ? font * 1.2f : 0;
+          if (textWidth(head, font) + boxW + textWidth(tail, font) > rowMaxW) {
+            std::tie(head, tail) = formatBreakdown(true);
           }
-          const float boxW = b.shulkers ? font * 1.2f : 0, cy = ry + lineTop + line;
+          const float cy = ry + lineTop + line;
           const uint32_t countColor = done ? accent : sk ? kSkinCount : kDim;
+          if (b.shulkers && textWidth(head, font) + boxW > rowMaxW) {
+            boxW = 0;
+            head = fitText(std::to_string(n), font, rowMaxW);
+            tail.clear();
+          } else if (textWidth(head, font) + boxW + textWidth(tail, font) > rowMaxW) {
+            const float rem = std::max(0.0f, rowMaxW - textWidth(head, font) - boxW);
+            tail = rem > textWidth("...", font) ? fitText(tail, font, rem) : std::string();
+          }
           text(cmds, nameX, cy, font, countColor, head);
-          if (b.shulkers) icon(cmds, Icon::Box, nameX + textWidth(head, font), cy + (font - boxW) / 2, boxW, kShulker);
-          text(cmds, nameX + textWidth(head, font) + boxW, cy, font, countColor, tail);
+          if (boxW > 0) icon(cmds, Icon::Box, nameX + textWidth(head, font), cy + (font - boxW) / 2, boxW, kShulker);
+          if (!tail.empty()) text(cmds, nameX + textWidth(head, font) + boxW, cy, font, countColor, tail);
           // Third line: what is still to place, and what the inventory holds against it.
           const Material &m = materials_[k];
           const float ly = cy + line;
-          const std::string missing = m.missing ? "Missing " + std::to_string(m.missing) : "Done";
-          text(cmds, nameX, ly, font, m.missing ? countColor : accent, missing);
-          const std::string have = m.haveKnown ? "Have " + std::to_string(m.have) : "Have ?";
-          text(cmds, nameX + textWidth(missing, font) + font, ly, font, m.haveKnown && m.have >= m.missing ? accent : countColor, have);
+          std::string missing = m.missing ? "Missing " + std::to_string(m.missing) : "Done";
+          std::string have = m.haveKnown ? "Have " + std::to_string(m.have) : "Have ?";
+          float gapMH = font;
+          if (textWidth(missing, font) + gapMH + textWidth(have, font) > rowMaxW) {
+            gapMH = font * 0.5f;
+            if (m.missing && textWidth(missing, font) + gapMH + textWidth(have, font) > rowMaxW)
+              missing = "Miss " + std::to_string(m.missing);
+          }
+          const float missW = textWidth(missing, font);
+          text(cmds, nameX, ly, font, m.missing ? countColor : accent, fitText(missing, font, rowMaxW));
+          if (missW + gapMH < rowMaxW) {
+            text(cmds, nameX + missW + gapMH, ly, font, m.haveKnown && m.have >= m.missing ? accent : countColor,
+                 fitText(have, font, rowMaxW - missW - gapMH));
+          }
           icon(cmds, Icon::Ellipsis, dotsX + (dotsW - row_) / 2, ry + (itemH_ - row_) / 2, row_, dim);
-          controls_.push_back({dotsX, ry, dotsW, itemH_, "_sub", materials_[k].name.c_str()});
+          controls_.push_back({dotsX, ry, dotsW, itemH_, "_sub", materials_[k].name});
         }
         if (rows_.empty())
           text(cmds, nameX, listTop_ + (row_ - font) / 2, font, dim, materials_.empty() ? "No structure loaded" : "Everything is built");
@@ -645,8 +715,11 @@ void MaterialsPanel::redrawLocked() {
     for (int c = 0; c < 2; ++c)
       for (int r = -1; r <= 1; ++r)
         rect(cmds, x_ + pad * 1.5f + c * dot * 2.5f, y_ + headerH_ / 2 + r * dot * 2.5f - dot / 2, dot, dot, ink);
-    text(cmds, x_ + pad * 2.5f + dot * 4, y_ + (headerH_ - font) / 2, font, total_ ? inkOn : ink, progress);
     const float s = headerH_ - pad * 2;
+    const float progressX = x_ + pad * 2.5f + dot * 4;
+    const float gearX = x_ + w_ - pad - s - (s + pad) * 4;
+    text(cmds, progressX, y_ + (headerH_ - font) / 2, font, total_ ? inkOn : ink,
+         fitText(progress, font, std::max(0.0f, gearX - progressX - pad)));
     float bx = x_ + w_ - pad - s;
     button(bx, y_ + pad, s, s, "", "_collapse", "", false);
     icon(cmds, collapsed_ ? Icon::ChevronDown : Icon::ChevronUp, bx, y_ + pad, s, dim);
@@ -670,23 +743,30 @@ void MaterialsPanel::redrawLocked() {
 
     // The cube button, drawn last so it stays on top.
     bs_ = std::round(headerH_ * 1.05f);
-    if (bx_ < 0) bx_ = px_ - bs_ - pad * 2, by_ = py_;
-    bx_ = std::clamp(bx_, 0.0f, sw - bs_);
-    by_ = std::clamp(by_, 0.0f, sh - bs_);
+    if (bx_ < 0 || !userMovedButton_) bx_ = px_ - bs_ - pad * 2, by_ = py_;
+    bx_ = std::clamp(bx_, 0.0f, std::max(0.0f, sw - bs_));
+    by_ = std::clamp(by_, 0.0f, std::max(0.0f, sh - bs_));
     // A smooth circle: slightly see-through charcoal, mint ring and cube while the panel is open.
     const std::string badge = icons::badge(Icon::Box, static_cast<int>(bs_), 0xE618191C, open_ ? kAccent : kBorder,
                                            open_ ? kAccent : kText);
-    if (!badge.empty())
-      cmds.push_back({.type = mm::DrawCommandType::Image, .x = std::round(bx_), .y = std::round(by_), .w = bs_, .h = bs_,
-                      .color = 0xFFFFFFFF, .imageId = badge});
+    if (!badge.empty()) {
+      mm::DrawCommand cmd;
+      cmd.type = mm::DrawCommandType::Image;
+      cmd.x = std::round(bx_); cmd.y = std::round(by_); cmd.w = bs_; cmd.h = bs_;
+      cmd.color = 0xFFFFFFFF; cmd.imageId = badge;
+      cmds.push_back(std::move(cmd));
+    }
   }
   // The toast goes last so it is never hidden under the panel.
   if (!toast_.empty()) {
-    const float font = sh * 0.04f, w = textWidth(toast_, font) + font * 1.6f, h = font * 1.9f;
+    const float font = sh * 0.04f;
+    const float maxToastW = sw * 0.92f;
+    const std::string shown = fitText(toast_, font, std::max(0.0f, maxToastW - font * 1.6f));
+    const float w = std::min(maxToastW, textWidth(shown, font) + font * 1.6f), h = font * 1.9f;
     const float x = (sw - w) / 2, y = sh * 0.18f;
     if (!skinBox(cmds, skin::Box::Button, x, y, w, h, font))
       card(cmds, x, y, w, h, font * 0.6f, std::max(1.0f, std::round(font * 0.06f)), kPanel, kBorder);
-    text(cmds, x + font * 0.8f, y + (h - font) / 2, font, kText, toast_);
+    text(cmds, x + font * 0.8f, y + (h - font) / 2, font, kText, shown);
   }
   mm::submitDrawCommands(moduleId_, cmds);
 }

@@ -54,7 +54,7 @@ private:
 
   struct Control {
     float x, y, w, h;
-    const char *key, *value;
+    std::string key, value;
   };
 
   std::recursive_mutex mu_;
@@ -83,6 +83,8 @@ private:
   // Layout, recomputed on every redraw from the HUD surface size. px_/py_ is where the panel was dragged
   // to (negative until the first redraw places it).
   float px_ = -1, py_ = -1;
+  float lastSw_ = 0, lastSh_ = 0;
+  bool userMovedPanel_ = false, userMovedButton_ = false;
   float x_ = 0, y_ = 0, w_ = 0, h_ = 0, row_ = 0, headerH_ = 0, listTop_ = 0, listBottom_ = 0, scroll_ = 0;
   float itemH_ = 0;  // a Blocks-list row: name over count
 

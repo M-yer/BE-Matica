@@ -29,6 +29,10 @@ build/host-tests/skin_test
 build/host-tests/help_test
 build/host-tests/identity_test
 build/host-tests/verify_test
+if [[ -d vendor/preloader-android/include ]]; then
+  "${CXX:-c++}" "${CXXFLAGS[@]}" -Ivendor/preloader-android/include "${CORE[@]}" src/materials_panel.cpp tests/panel_test.cpp -lz -o build/host-tests/panel_test
+  build/host-tests/panel_test
+fi
 build/host-tests/litematic_test tests/data/litematic
 
 # Texture atlas / resolver. Needs the header-only libraries the Android build fetches (nlohmann/json, stb in lunasvg's
