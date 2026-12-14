@@ -1,6 +1,106 @@
 #include "verify.hpp"
 
+#include "orient.hpp"
+
 namespace bematica::verify {
+
+namespace {
+
+std::string_view stripNs(std::string_view k) {
+  constexpr std::string_view kNs = "minecraft:";
+  return k.substr(0, kNs.size()) == kNs ? k.substr(kNs.size()) : k;
+}
+
+const nbt::Tag *findState(const nbt::Tag &compound, std::string_view key) {
+  const std::string_view bare = stripNs(key);
+  const size_t n = std::min(compound.keys.size(), compound.items.size());
+  for (size_t i = 0; i < n; ++i)
+    if (compound.keys[i] == key || stripNs(compound.keys[i]) == bare) return &compound.items[i];
+  return nullptr;
+}
+
+bool isIntTag(nbt::Type t) {
+  return t == nbt::Type::Byte || t == nbt::Type::Short || t == nbt::Type::Int || t == nbt::Type::Long;
+}
+
+}  // namespace
+
+bool isDynamicStateKey(std::string_view key) {
+  const std::string_view k = stripNs(key);
+  for (std::string_view dyn : {
+           "open_bit",
+           "in_wall_bit",
+           "redstone_signal",
+           "powered_bit",
+           "triggered_bit",
+           "button_pressed_bit",
+           "output_lit_bit",
+           "rail_data_bit",
+           "active",
+           "lit",
+           "attached_bit",
+           "disarmed_bit",
+           "suspended_bit",
+           "persistent_bit",
+           "update_bit",
+           "stability",
+           "stability_check",
+           "age",
+           "growth",
+           "moisture",
+           "stage",
+           "liquid_depth",
+           "fill_level",
+           "extinguished",
+           "infiniburn_bit",
+           "occupied_bit",
+           "has_book",
+           "has_record",
+           "deprecated",
+           "wall_connection_type_north",
+           "wall_connection_type_south",
+           "wall_connection_type_east",
+           "wall_connection_type_west",
+           "wall_post_bit",
+       })
+    if (k == dyn) return true;
+  return false;
+}
+
+bool hasStaticStates(const BlockState &expected) {
+  const size_t n = std::min(expected.states.keys.size(), expected.states.items.size());
+  for (size_t i = 0; i < n; ++i)
+    if (!isDynamicStateKey(expected.states.keys[i])) return true;
+  return false;
+}
+
+bool statesMatch(const BlockState &expected, const View &view, const nbt::Tag &actualStates) {
+  const size_t n = std::min(expected.states.keys.size(), expected.states.items.size());
+  for (size_t i = 0; i < n; ++i) {
+    const std::string &key = expected.states.keys[i];
+    if (isDynamicStateKey(key)) continue;
+    const nbt::Tag &wantTag = expected.states.items[i];
+    const nbt::Tag *gotTag = findState(actualStates, key);
+    if (!gotTag) continue;  // unknown/unreadable state on this game version: never false-positive
+    orient::StateValue v;
+    if (wantTag.type == nbt::Type::String) {
+      v.isText = true;
+      v.s = wantTag.s;
+    } else if (isIntTag(wantTag.type)) {
+      v.isText = false;
+      v.i = static_cast<int>(wantTag.i);
+    } else {
+      continue;
+    }
+    orient::transformState(expected.name, key, v, view.rotation, view.mirror);
+    if (v.isText) {
+      if (gotTag->type == nbt::Type::String && gotTag->s != v.s) return false;
+    } else {
+      if (isIntTag(gotTag->type) && static_cast<int>(gotTag->i) != v.i) return false;
+    }
+  }
+  return true;
+}
 
 Cell classify(bool wantsBlock, bool worldClear, bool sameType, bool sameState) {
   if (!wantsBlock) return worldClear ? Cell::Skip : Cell::Extra;

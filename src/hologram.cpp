@@ -40,8 +40,13 @@ namespace {
 using namespace game;
 
 constexpr size_t kMaxQuads = 200000;
-constexpr size_t kQuadBatch = 512;   // vertices per Tessellator batch stay well under its limits
-constexpr size_t kLineBatch = 1024;
+constexpr size_t kQuadBatch = 4096;        // 16384 vertices/batch (well under 65535 16-bit index limit; 8x fewer draw calls)
+constexpr size_t kLineBatch = 8192;        // 16384 vertices/batch
+constexpr size_t kMaxDrawQuads = 32768;    // nearest-first per-frame face cap (<= 8 batches even on 200k-quad builds)
+constexpr size_t kMaxDrawLines = 24576;    // nearest-first per-frame block-outline cap (<= 3 batches)
+constexpr float kQuadDrawRadius = 96.0f;   // blocks around camera for box faces
+constexpr float kLineDrawRadius = 48.0f;   // blocks around camera for per-block outlines
+constexpr int64_t kMaxDrawUs = 4000;       // hard per-frame Tessellator submission budget (us)
 
 std::atomic<RenderLevelFn> gRenderLevelOrig{nullptr};
 void *gRenderLevelTarget = nullptr;
@@ -92,6 +97,7 @@ struct CaptureJob {
   int lastPct = -1;
   bool started = false, chunkCheck = false;
   unsigned chunkSlot = 0;
+  std::unordered_map<uint64_t, bool> chunkCache;  // packed (cx, cz) -> loaded (render thread only)
 };
 std::shared_ptr<CaptureJob> gJob;
 std::function<void(const std::map<std::string, size_t> &)> gInventoryListener;
@@ -122,19 +128,24 @@ void rebuildLocked() {
   if (atlas) resolver.emplace(*atlas);
   // Right block, wrong states: hidden like a built one unless orientation markers show it. A wrong block replaces its
   // ghost by a marker. Both only while the verifier is on; off, only same-type cells are hidden, as before.
-  std::unordered_set<uint64_t> hidden;
+  std::unordered_set<uint64_t> extraHidden;
   std::vector<verify::Marked> marked;
   for (const auto &[key, kind] : gMarks) {
     using verify::Cell;
     const bool marker = gVerify.on && (kind == Cell::WrongType ? gVerify.wrongBlock
                                        : kind == Cell::WrongState ? gVerify.wrongOrientation : gVerify.extra);
-    if (kind != Cell::Extra && (marker || kind == Cell::WrongState)) hidden.insert(key);
+    if (kind != Cell::Extra && (marker || kind == Cell::WrongState)) extraHidden.insert(key);
     if (marker) marked.push_back({unpackAxis(key >> 42), unpackAxis((key >> 21) & 0x1FFFFF), unpackAxis(key & 0x1FFFFF), kind});
   }
-  hidden.insert(gPlaced.begin(), gPlaced.end());
+  const std::unordered_set<uint64_t> *hiddenPtr = &gPlaced;
+  if (!extraHidden.empty()) {
+    extraHidden.insert(gPlaced.begin(), gPlaced.end());
+    hiddenPtr = &extraHidden;
+  }
+  const bool needOutlines = gOutlines.load(std::memory_order_relaxed);
   gMarkMesh = marked.empty() ? nullptr : std::make_shared<const verify::Markers>(verify::buildMarkers(marked, kMaxMarkers));
   gMesh = gStructure ? std::make_shared<const HologramMesh>(
-                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, &hidden, resolver ? &*resolver : nullptr))
+                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, hiddenPtr, resolver ? &*resolver : nullptr, needOutlines))
                      : nullptr;
 }
 
@@ -143,23 +154,64 @@ void submit(void *screenContext, void *tess, void *material) {
   gRenderMesh(screenContext, tess, material, scratch);
 }
 
-void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, const Vec3f &cam, float alpha) {
-  for (size_t from = 0; from < quads.size(); from += kQuadBatch) {
-    const size_t to = std::min(quads.size(), from + kQuadBatch);
+void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, const Vec3f &cam, float alpha,
+               size_t maxCount = SIZE_MAX, std::chrono::steady_clock::time_point deadline = {}) {
+  const size_t limit = std::min(quads.size(), maxCount);
+  for (size_t from = 0; from < limit; from += kQuadBatch) {
+    if (from > 0 && deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= deadline) break;
+    const size_t to = std::min(limit, from + kQuadBatch);
     gBegin(tess, nullptr, QuadList, static_cast<int>((to - from) * 4), 0);
+    float lr = -1.0f, lg = -1.0f, lb = -1.0f;
     for (size_t i = from; i < to; ++i) {
       const Quad &q = quads[i];
-      gColor(tess, q.r, q.g, q.b, alpha);
+      if (q.r != lr || q.g != lg || q.b != lb) {
+        gColor(tess, q.r, q.g, q.b, alpha);
+        lr = q.r, lg = q.g, lb = q.b;
+      }
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
     }
     submit(sc, tess, mat);
   }
 }
 
+void drawSectionQuads(void *sc, void *tess, void *mat, const HologramMesh &mesh, const std::vector<uint32_t> &secIndices,
+                      const Vec3f &cam, float alpha, std::chrono::steady_clock::time_point deadline) {
+  size_t inBatch = 0, total = 0;
+  float lr = -1.0f, lg = -1.0f, lb = -1.0f;
+  auto flush = [&] {
+    if (!inBatch) return;
+    submit(sc, tess, mat);
+    inBatch = 0;
+    lr = lg = lb = -1.0f;
+  };
+  for (uint32_t si : secIndices) {
+    const MeshSection &sec = mesh.sections[si];
+    const size_t end = std::min(mesh.quads.size(), static_cast<size_t>(sec.quadStart) + sec.quadCount);
+    for (size_t i = sec.quadStart; i < end && total < kMaxDrawQuads; ++i, ++total) {
+      if (inBatch == 0) {
+        if (total > 0 && std::chrono::steady_clock::now() >= deadline) return;
+        gBegin(tess, nullptr, QuadList, static_cast<int>(kQuadBatch * 4), 0);
+      }
+      const Quad &q = mesh.quads[i];
+      if (q.r != lr || q.g != lg || q.b != lb) {
+        gColor(tess, q.r, q.g, q.b, alpha);
+        lr = q.r, lg = q.g, lb = q.b;
+      }
+      for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
+      if (++inBatch == kQuadBatch) flush();
+    }
+    if (total >= kMaxDrawQuads) break;
+  }
+  flush();
+}
+
 void drawLines(void *sc, void *tess, void *mat, const std::vector<Line> &lines, const Vec3f &cam,
-               std::array<float, 4> rgba = {0.3f, 0.75f, 1.0f, 1.0f}) {
-  for (size_t from = 0; from < lines.size(); from += kLineBatch) {
-    const size_t to = std::min(lines.size(), from + kLineBatch);
+               std::array<float, 4> rgba = {0.3f, 0.75f, 1.0f, 1.0f}, size_t maxCount = SIZE_MAX,
+               std::chrono::steady_clock::time_point deadline = {}) {
+  const size_t limit = std::min(lines.size(), maxCount);
+  for (size_t from = 0; from < limit; from += kLineBatch) {
+    if (from > 0 && deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= deadline) break;
+    const size_t to = std::min(limit, from + kLineBatch);
     gBegin(tess, nullptr, LineList, static_cast<int>((to - from) * 2), 0);
     gColor(tess, rgba[0], rgba[1], rgba[2], rgba[3]);
     for (size_t i = from; i < to; ++i) {
@@ -169,6 +221,33 @@ void drawLines(void *sc, void *tess, void *mat, const std::vector<Line> &lines, 
     }
     submit(sc, tess, mat);
   }
+}
+
+void drawSectionLines(void *sc, void *tess, void *mat, const HologramMesh &mesh, const std::vector<uint32_t> &secIndices,
+                      const Vec3f &cam, std::array<float, 4> rgba, std::chrono::steady_clock::time_point deadline) {
+  size_t inBatch = 0, total = 0;
+  auto flush = [&] {
+    if (!inBatch) return;
+    submit(sc, tess, mat);
+    inBatch = 0;
+  };
+  for (uint32_t si : secIndices) {
+    const MeshSection &sec = mesh.sections[si];
+    const size_t end = std::min(mesh.blockLines.size(), static_cast<size_t>(sec.lineStart) + sec.lineCount);
+    for (size_t i = sec.lineStart; i < end && total < kMaxDrawLines; ++i, ++total) {
+      if (inBatch == 0) {
+        if (total > 0 && std::chrono::steady_clock::now() >= deadline) return;
+        gBegin(tess, nullptr, LineList, static_cast<int>(kLineBatch * 2), 0);
+        gColor(tess, rgba[0], rgba[1], rgba[2], rgba[3]);
+      }
+      const Line &l = mesh.blockLines[i];
+      gVertex(tess, l.a.x - cam.x, l.a.y - cam.y, l.a.z - cam.z);
+      gVertex(tess, l.b.x - cam.x, l.b.y - cam.y, l.b.z - cam.z);
+      if (++inBatch == kLineBatch) flush();
+    }
+    if (total >= kMaxDrawLines) break;
+  }
+  flush();
 }
 
 template <typename T> T at(void *base, unsigned offset) {
@@ -214,7 +293,10 @@ bool safeRead(const void *src, void *dst, size_t n) {
   return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
 }
 
-VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSource{off::BlockSource_vtSetBlock};
+// On 1.26.70.3 BlockSource's vtable shifted +8: getBlock is at slot 0x10 (shared by BlockSource and its subclass),
+// and setBlock moved from 0xF8 to 0x100. Matching getBlock at 0x10 works on both BlockSource vtables and even when
+// optional BlockSourceSetBlock isn't resolved; setBlock at 0x100 / off::BlockSource_vtSetBlock stays as fallback.
+VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSourceGet{0x10}, gSource{0x100};
 
 bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType, BlockPos &hitPos) {
   static int levelField = -1;
@@ -229,10 +311,15 @@ bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType,
     retry.succeeded();
   }
   const char *hr = static_cast<const char *>(reinterpret_cast<GetHitResultFn>(gLevel.function)(level));
+  // Read rayStart (0x0), rayDir (0xC), type (0x18), pos (0x20) in one syscall instead of four.
+  static_assert(off::HitResult_pos + sizeof(BlockPos) <= 0x2C);
+  unsigned char raw[0x2C];
+  if (!hr || !safeRead(hr, raw, sizeof(raw))) return false;
   Vec3f d{};
-  if (!hr || !safeRead(hr + off::HitResult_rayStart, &eye, sizeof(eye)) || !safeRead(hr + off::HitResult_rayDir, &d, sizeof(d)) ||
-      !safeRead(hr + off::HitResult_type, &hitType, sizeof(hitType)) || !safeRead(hr + off::HitResult_pos, &hitPos, sizeof(hitPos)))
-    return false;
+  std::memcpy(&eye, raw + off::HitResult_rayStart, sizeof(eye));
+  std::memcpy(&d, raw + off::HitResult_rayDir, sizeof(d));
+  std::memcpy(&hitType, raw + off::HitResult_type, sizeof(hitType));
+  std::memcpy(&hitPos, raw + off::HitResult_pos, sizeof(hitPos));
   const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
   if (!(len > 1e-4f) || !finite(eye)) return false;
   dir = {d.x / len, d.y / len, d.z / len};
@@ -242,18 +329,26 @@ bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType,
 void *blockSource(const char *levelRenderer) {
   static int offset = -1;
   static bool onPlayer = false;
+  static const VirtualIdentity *matchedId = nullptr;
   const char *player = nullptr;
   safeRead(levelRenderer + off::LevelRenderer_levelRendererPlayer, &player, sizeof(player));
-  if (void *source = gSource.field(onPlayer ? player : levelRenderer, offset)) return source;
+  if (matchedId)
+    if (void *source = matchedId->field(onPlayer ? player : levelRenderer, offset)) return source;
   static game::Retry retry(250, 4000);
   const int64_t now = game::steadyMs();
   if (!retry.due(now)) return nullptr;
-  for (const char *owner : {levelRenderer, player}) {
-    offset = gSource.find(owner, 0, 0x1000);
-    if (offset >= 0) {
-      onPlayer = owner == player;
-      retry.succeeded();
-      return gSource.field(owner, offset);
+  static VirtualIdentity legacySource{off::BlockSource_vtSetBlock};
+  legacySource.function = gSource.function;
+  for (const VirtualIdentity *id : {&gSourceGet, &gSource, &legacySource}) {
+    if (!id->function) continue;
+    for (const char *owner : {levelRenderer, player}) {
+      offset = id->find(owner, 0, 0x1000);
+      if (offset >= 0) {
+        onPlayer = owner == player;
+        matchedId = id;
+        retry.succeeded();
+        return id->field(owner, offset);
+      }
     }
   }
   retry.failed(now);
@@ -315,7 +410,52 @@ size_t countWanted(const Structure &s, const View &view) {
 verify::Scanner gScan;
 std::array<int, 3> gScanOrigin{}, gScanSize{};
 View gScanView;
-std::unordered_map<int32_t, const void *> gExpected;  // palette index -> the Block with the structure's states, null = unknown
+std::vector<uintptr_t> gPaletteTypes;                  // palette index -> untagged BlockType* (avoids string hash per cell)
+std::vector<uint8_t> gPaletteHasStatic;                // palette index -> hasStaticStates(s.palette[k])
+std::unordered_map<uintptr_t, uintptr_t> gBlockTypes;  // untagged Block* -> untagged BlockType* (avoids process_vm_readv per cell)
+std::unordered_map<uintptr_t, nbt::Tag> gWorldStates;  // untagged Block* -> decoded states via easyplace::statesOf
+struct StateMatchKey {
+  int32_t palette;
+  uintptr_t block;
+  bool operator==(const StateMatchKey &) const = default;
+};
+struct StateMatchHash {
+  size_t operator()(const StateMatchKey &k) const {
+    return std::hash<uint64_t>()(static_cast<uint64_t>(static_cast<uint32_t>(k.palette)) * 0x9E3779B97F4A7C15ULL ^ k.block);
+  }
+};
+std::unordered_map<StateMatchKey, bool, StateMatchHash> gStateMatch;
+
+// Compares only the structure's non-dynamic states against the world Block's decoded states (avoids false WrongState
+// markers on dynamic states like door open_bit / redstone_signal and when blockWithStates falls back to default state).
+bool sameStaticState(int32_t want, const BlockState &bs, const void *block) {
+  const uintptr_t key = untag(block);
+  if (!key) return true;
+  if (const auto it = gStateMatch.find({want, key}); it != gStateMatch.end()) return it->second;
+  const nbt::Tag *actual = nullptr;
+  if (const auto it = gWorldStates.find(key); it != gWorldStates.end()) {
+    actual = &it->second;
+  } else {
+    nbt::Tag decoded = nbt::makeCompound();
+    if (!easyplace::statesOf(block, decoded)) return true;  // layout not ready yet: do not cache or false-positive
+    if (gWorldStates.size() < 4096) actual = &gWorldStates.emplace(key, std::move(decoded)).first->second;
+    else return verify::statesMatch(bs, gScanView, decoded);
+  }
+  const bool match = verify::statesMatch(bs, gScanView, *actual);
+  if (gStateMatch.size() < 16384) gStateMatch.emplace(StateMatchKey{want, key}, match);
+  return match;
+}
+
+uintptr_t blockTypeCached(const void *block) {
+  const uintptr_t key = untag(block);
+  if (!key) return 0;
+  if (const auto it = gBlockTypes.find(key); it != gBlockTypes.end()) return it->second;
+  const void *type = nullptr;
+  if (!safeRead(static_cast<const char *>(block) + off::Block_blockType, &type, 8) || !type) return 0;
+  const uintptr_t wt = untag(type);
+  if (gBlockTypes.size() < 8192) gBlockTypes.emplace(key, wt);
+  return wt;
+}
 
 std::array<int, 3> scanCell(size_t i) {
   const int sz = gScanSize[2], sy = gScanSize[1];
@@ -329,20 +469,18 @@ verify::Cell cellState(void *source, const Structure &s, std::array<int, 3> worl
   const int32_t want = expectedAt(s, gScanOrigin, gScanView, world, &wantsAir);
   if (want < 0 && !wantsAir) return verify::Cell::Skip;
   const void *block = gGetBlock(source, BlockPos{world[0], world[1], world[2]});
-  const void *type = nullptr;
-  if (!block || !safeRead(static_cast<const char *>(block) + off::Block_blockType, &type, 8) || !type) return last;
-  const uintptr_t worldType = untag(type);
+  const uintptr_t worldType = blockTypeCached(block);
+  if (!worldType) return last;
   if (want < 0) return verify::classify(false, clearType(worldType), false, false);
   const BlockState &bs = s.palette[want];
   const uintptr_t family = familyOf(worldType);
-  const bool sameType = family == typeOf(bs.name);
+  const uintptr_t wantType = static_cast<size_t>(want) < gPaletteTypes.size() ? gPaletteTypes[want] : typeOf(bs.name);
+  const bool sameType = family == wantType;
   bool sameState = true;
   // Powered forms were folded onto the placed one, so their states differ by design.
-  if (sameType && family == worldType && !bs.states.items.empty()) {
-    auto [it, fresh] = gExpected.try_emplace(want, nullptr);
-    if (fresh) it->second = easyplace::blockWithStates(bs, gScanView);
-    sameState = !it->second || untag(it->second) == untag(block);
-  }
+  const bool checkStatic =
+      static_cast<size_t>(want) < gPaletteHasStatic.size() ? gPaletteHasStatic[want] != 0 : verify::hasStaticStates(bs);
+  if (sameType && family == worldType && checkStatic) sameState = sameStaticState(want, bs, block);
   return verify::classify(true, !sameType && clearType(worldType), sameType, sameState);
 }
 
@@ -371,7 +509,15 @@ void refreshPlaced(const char *levelRenderer, const Structure &s) {
     const auto size = viewSize(s, view);
     gScan.reset(static_cast<size_t>(size[0]) * size[1] * size[2]);
     gScanOrigin = origin, gScanSize = size, gScanView = view;
-    gExpected.clear();
+    gBlockTypes.clear();
+    gWorldStates.clear();
+    gStateMatch.clear();
+    gPaletteTypes.resize(s.palette.size());
+    gPaletteHasStatic.resize(s.palette.size());
+    for (size_t k = 0; k < s.palette.size(); ++k) {
+      gPaletteTypes[k] = typeOf(s.palette[k].name);
+      gPaletteHasStatic[k] = verify::hasStaticStates(s.palette[k]) ? 1 : 0;
+    }
     nextSweep = {};
     const size_t total = countWanted(s, view);
     std::lock_guard lock(gMu);
@@ -608,9 +754,7 @@ uintptr_t worldType(void *source, const std::array<int, 3> &cell) {
 unsigned chunkSlotOf(const void *getBlock) {
   uint32_t code[64];
   if (!safeRead(getBlock, code, sizeof(code))) return 0;
-  for (size_t i = 1; i < 64; ++i)
-    if (code[i] == 0xD63F0100 && (code[i - 1] & 0xFFC003FF) == 0xF9400108) return ((code[i - 1] >> 10) & 0xFFF) * 8;
-  return 0;
+  return game::decodeChunkSlot(code, std::size(code));
 }
 
 // Whether the chunk holding block column (x, z) is loaded. getBlock reads air from an unloaded chunk, so this is the only
@@ -651,7 +795,12 @@ void pumpCapture(const char *levelRenderer, const Vec3f &cam) {
   }
   const Capture::Reader read = [&](int x, int y, int z) {
     Capture::Cell cell;
-    if (job->chunkCheck && !chunkLoaded(source, job->chunkSlot, x, z)) return Capture::Cell{false, 0};
+    if (job->chunkCheck) {
+      const uint64_t ckey = (static_cast<uint64_t>(static_cast<uint32_t>(x >> 4)) << 32) | static_cast<uint32_t>(z >> 4);
+      auto [it, fresh] = job->chunkCache.try_emplace(ckey, false);
+      if (fresh) it->second = chunkLoaded(source, job->chunkSlot, x, z);
+      if (!it->second) return Capture::Cell{false, 0};
+    }
     cell.block = reinterpret_cast<uintptr_t>(gGetBlock(source, BlockPos{x, y, z})) & 0x00FFFFFFFFFFFFFFULL;
     return cell;
   };
@@ -970,10 +1119,27 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
       drewTextured = textured::draw(screenContext, tess, static_cast<const char *>(self), lrp, mesh->blocks, *structure, view, cam);
     if (tintColor) tintColor[3] = 1.0f;
   }
-  if (!drewTextured && haveFace && gFill.load(std::memory_order_relaxed)) drawQuads(screenContext, tess, faceMat, mesh->quads, cam, gAlpha.load(std::memory_order_relaxed));
+  const auto drawDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(kMaxDrawUs);
+  const bool drawFill = !drewTextured && haveFace && gFill.load(std::memory_order_relaxed) && !mesh->quads.empty();
+  const bool drawBlockOutlines = haveLine && gOutlines.load(std::memory_order_relaxed) && !mesh->blockLines.empty();
+  static std::vector<uint32_t> quadSecs, lineSecs;  // render thread only, reused across frames
+  if ((drawFill || drawBlockOutlines) && !mesh->sections.empty()) {
+    selectVisibleSections(mesh->sections, cam, kQuadDrawRadius, kLineDrawRadius, drawFill ? kMaxDrawQuads : 0,
+                          drawBlockOutlines ? kMaxDrawLines : 0, quadSecs, lineSecs);
+  }
+  if (drawFill) {
+    const float alpha = gAlpha.load(std::memory_order_relaxed);
+    if (!mesh->sections.empty()) drawSectionQuads(screenContext, tess, faceMat, *mesh, quadSecs, cam, alpha, drawDeadline);
+    else drawQuads(screenContext, tess, faceMat, mesh->quads, cam, alpha, kMaxDrawQuads, drawDeadline);
+  }
   if (haveLine) {
     if (!outlineDrawn) drawLines(screenContext, tess, lineMat, mesh->lines, cam);
-    if (gOutlines.load(std::memory_order_relaxed)) drawLines(screenContext, tess, lineMat, mesh->blockLines, cam);
+    if (drawBlockOutlines) {
+      if (!mesh->sections.empty())
+        drawSectionLines(screenContext, tess, lineMat, *mesh, lineSecs, cam, {0.3f, 0.75f, 1.0f, 1.0f}, drawDeadline);
+      else
+        drawLines(screenContext, tess, lineMat, mesh->blockLines, cam, {0.3f, 0.75f, 1.0f, 1.0f}, kMaxDrawLines, drawDeadline);
+    }
     if (gSelecting.load(std::memory_order_relaxed)) drawSelection(screenContext, tess, lineMat, cam);
   }
   if (markers) {
@@ -1013,30 +1179,50 @@ bool install(pl::log::Logger &log, std::string &error) {
   struct Want {
     const char *name, *sig;
     void **out;
-    bool optional = false;  // the hologram still works without it
+    bool optional = false;       // the hologram still works without it
+    const char *tail = nullptr;  // verified unique tail starting at +tailOffset (1.26.70.3), used if another mod hooked the prologue
+    uintptr_t tailOffset = 16;
   };
+  // Verified unique +16 tails on MC 1.26.70.3 when the game.hpp signature minus its first 16 bytes is too short to be unique.
+  constexpr const char *kTessBeginTail =
+      "FD 03 00 91 08 60 4A 39 09 54 49 39 08 01 09 2A 28 0E 00 35 F3 03 00 AA";
+  constexpr const char *kTessColorTail =
+      "21 08 24 1E 42 08 24 1E 63 08 24 1E 08 00 38 1E 29 00 38 1E 4A 00 38 1E 6B 00 38 1E EC 02 00 37";
+  constexpr const char *kTessVertexTail =
+      "FC 6F 06 A9 FA 67 07 A9 F8 5F 08 A9 F6 57 09 A9 F4 4F 0A A9 FD 43 01 91 5B D0 3B D5 68 17 40 F9 E8 17 00 F9";
+  constexpr const char *kBlockLookupTail =
+      "FF 03 07 D1 FD 7B 17 A9 FC C3 00 F9 F8 5F 19 A9 F6 57 1A A9 F4 4F 1B A9 FD C3 05 91 58 D0 3B D5 F3 03 00 AA E0 43 00 91";
   void *renderLevel = nullptr;
   void *origSlot = nullptr;
   const Want wants[] = {
-      {"LevelHitResult", sig::LevelHitResult, &gLevel.function, true},           // aiming at ghosts, the looked-at block
-      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function, true},  // seeing which blocks are built
-      {"RenderLevel", sig::RenderLevel, &renderLevel},
-      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin)},
-      {"TessellatorColor", sig::TessellatorColor, reinterpret_cast<void **>(&gColor)},
-      {"TessellatorVertex", sig::TessellatorVertex, reinterpret_cast<void **>(&gVertex)},
+      {"LevelHitResult", sig::LevelHitResult, &gLevel.function, true, "", 0},  // 8-byte leaf; no prologue fallback
+      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function, true},
+      {"RenderLevel", sig::RenderLevel, &renderLevel, false, sig::RenderLevelTail, sig::RenderLevelTailOffset},
+      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin), false, kTessBeginTail, 16},
+      {"TessellatorColor", sig::TessellatorColor, reinterpret_cast<void **>(&gColor), false, kTessColorTail, 16},
+      {"TessellatorVertex", sig::TessellatorVertex, reinterpret_cast<void **>(&gVertex), false, kTessVertexTail, 16},
       {"RenderMeshImmediately", sig::RenderMeshImmediately, reinterpret_cast<void **>(&gRenderMesh)},
       {"BlockSourceGetBlock", sig::BlockSourceGetBlock, reinterpret_cast<void **>(&gGetBlock)},
-      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry)},
-      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup)},
+      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry), false, "", 0},
+      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup), false, kBlockLookupTail, 16},
   };
-  // One pass over the game for all signatures.
-  std::vector<std::string> sigs;
-  for (const auto &w : wants) sigs.emplace_back(w.sig);
-  sigs.emplace_back(sig::RenderLevelTail);
-  auto found = pl::memory::resolveSignatures(sigs, "libminecraftpe.so");
-  if (!found[sig::RenderLevel] && found[sig::RenderLevelTail]) {
-    found[sig::RenderLevel] = found[sig::RenderLevelTail] - sig::RenderLevelTailOffset;
-    log.info("BE-Matica: RenderLevel was already hooked by another mod, hooking on top of it");
+  // One pass over the game for all signatures, then a single fallback pass only for any hooked prologue that missed.
+  std::vector<SigTarget> targets;
+  targets.reserve(std::size(wants));
+  for (const auto &w : wants) targets.push_back({w.name, w.sig, w.tail, w.tailOffset});
+  std::vector<std::string> fellBack;
+  auto found = resolveWithPrologueFallback(
+      targets, [](const std::vector<std::string> &sigs) { return pl::memory::resolveSignatures(sigs, "libminecraftpe.so"); }, &fellBack);
+  for (const std::string &name : fellBack)
+    log.info("BE-Matica: {} was already hooked by another mod, resolved via prologue-free tail", name);
+  // BlockRegistry sits 12 bytes before BlockLookupByName and its signature overlaps BlockLookupByName's prologue.
+  if (!found[sig::BlockRegistry] && found[sig::BlockLookupByName] > 12) {
+    uint32_t insns[3]{};
+    const uintptr_t cand = found[sig::BlockLookupByName] - 12;
+    if (safeRead(reinterpret_cast<const void *>(cand), insns, sizeof(insns)) && looksLikeAdrpAddRet(insns)) {
+      found[sig::BlockRegistry] = cand;
+      log.info("BE-Matica: BlockRegistry recovered at BlockLookupByName - 12");
+    }
   }
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
@@ -1052,6 +1238,7 @@ bool install(pl::log::Logger &log, std::string &error) {
     *w.out = reinterpret_cast<void *>(addr);
     log.info("BE-Matica: {} at {:#x}", w.name, addr);
   }
+  gSourceGet.function = reinterpret_cast<void *>(gGetBlock);
   if (pl::memory::hook(renderLevel, reinterpret_cast<void *>(&renderLevelDetour), &origSlot) != 0 || !origSlot) {
     error = "could not hook world rendering";
     return false;
@@ -1137,7 +1324,13 @@ void setView(const View &view) {
 }
 void setVisible(bool visible) { gVisible = visible; }
 void setOpacity(float alpha) { gAlpha = std::clamp(alpha, 0.05f, 1.0f); }
-void setOutlines(bool on) { gOutlines = on; }
+void setOutlines(bool on) {
+  const bool was = gOutlines.exchange(on);
+  if (on && !was) {
+    std::lock_guard lock(gMu);
+    if (gStructure && (!gMesh || !gMesh->hasOutlines)) rebuildLocked();
+  }
+}
 void setFill(bool on) { gFill = on; }
 void setVerify(const VerifySettings &v) {
   std::lock_guard lock(gMu);

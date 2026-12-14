@@ -3,6 +3,7 @@
 #include "atlas.hpp"
 #include "easyplace.hpp"
 #include "game.hpp"
+#include "game_identity.hpp"
 #include "glquads.hpp"
 #include "zipfile.hpp"
 
@@ -59,10 +60,10 @@ struct TextureHolder { unsigned char bytes[0x30]; };
 using TextureWrapFn = TextureHolder (*)(uint64_t resource, bool flag, const void *variant);
 TextureWrapFn gWrap = nullptr;
 
-// Retained meshes (the LHolo approach, studied from its 26.60 Android build; own code): each 16^3 section of the
-// hologram is tessellated once into a game mce::Mesh with section-relative positions. Each frame the top of the world
-// matrix stack (ScreenContext+0x18) is translated to the section, the mesh drawn, and the matrix put back.
-// The functions are the ones the slot-0 renderMeshImmediately (26.60.4 0xb76a204) itself calls, read from its BLs.
+// Retained meshes: each 16^3 section of the hologram is tessellated once into a game mce::Mesh with section-relative
+// positions. Each frame the top of the world matrix stack (ScreenContext+0x18) is translated to the section, the mesh
+// drawn, and the matrix put back. The 5 helper pointers are extracted structurally from the slot-0 renderMeshImmediately
+// BL sequence and cross-checked against the TessellatorEnd and MeshDtor signatures.
 struct alignas(16) MeshBuf {
   unsigned char bytes[0x280];
 };
@@ -177,6 +178,7 @@ char *atlasTexture(const char *levelRenderer, unsigned slot = off::LevelRenderer
   std::memcpy(&got, holder + 0x28, 4);
   if (got != 1) {  // the copy did not produce a TexturePtr variant: do not use it
     info("BE-Matica: Textured atlas copy failed (variant index %u)", got);
+    std::free(holder);
     return nullptr;
   }
   gAtlas = {holder, w[0]};
@@ -235,9 +237,11 @@ struct Section {
   bool built = false;
 };
 std::map<std::array<int, 3>, Section> gSections;  // render thread only
-const void *gSectionsFor = nullptr;                // blocks vector + structure the sections were grouped from
+const void *gSectionsFor = nullptr;                // blocks vector + structure + view the sections were grouped from
 size_t gSectionsSize = 0;
 const Structure *gSectionsStructure = nullptr;
+int gSectionsRotation = -1;
+bool gSectionsMirror = false;
 
 void freeMesh(Section &sec) {
   if (sec.mesh) {
@@ -247,12 +251,15 @@ void freeMesh(Section &sec) {
   }
 }
 
-void regroup(const std::vector<BlockCell> &blocks, const Structure &s) {
+void regroup(const std::vector<BlockCell> &blocks, const Structure &s, const View &view) {
   if (gSectionsStructure != &s) {
     for (auto &[k, sec] : gSections) freeMesh(sec);
     gSections.clear();
   }
   gSectionsFor = blocks.data(), gSectionsSize = blocks.size(), gSectionsStructure = &s;
+  gSectionsRotation = view.rotation, gSectionsMirror = view.mirror;
+  const uint64_t viewSeed = 0xcbf29ce484222325ULL ^ (static_cast<uint64_t>(view.rotation & 3) * 0x100000001b3ULL) ^
+                            (view.mirror ? 0x9e3779b97f4a7c15ULL : 0ULL);
   auto floorDiv = [](int v) { return v >= 0 ? v / kSection : -((-v + kSection - 1) / kSection); };
   for (auto &[k, sec] : gSections) sec.cells.clear(), sec.wantHash = 0;
   for (const BlockCell &b : blocks) {
@@ -260,7 +267,7 @@ void regroup(const std::vector<BlockCell> &blocks, const Structure &s) {
     Section &sec = gSections[key];
     sec.origin = {key[0] * kSection, key[1] * kSection, key[2] * kSection};
     sec.cells.push_back(b);
-    uint64_t h = sec.wantHash ^ 0xcbf29ce484222325ULL;
+    uint64_t h = (sec.wantHash ? sec.wantHash : viewSeed) ^ 0xcbf29ce484222325ULL;
     for (int v : {b.x, b.y, b.z, static_cast<int>(b.palette)}) h = (h ^ static_cast<uint32_t>(v)) * 0x100000001b3ULL;
     sec.wantHash = h;
   }
@@ -335,7 +342,9 @@ bool drawCached(void *screenContext, void *tess, char *blockTess, void *material
   if (!gTessEnd || !gRenderMeshTex) return false;
   float *matrix = worldMatrix(screenContext);
   if (!matrix) return false;
-  if (blocks.data() != gSectionsFor || blocks.size() != gSectionsSize || &s != gSectionsStructure) regroup(blocks, s);
+  if (blocks.data() != gSectionsFor || blocks.size() != gSectionsSize || &s != gSectionsStructure ||
+      view.rotation != gSectionsRotation || view.mirror != gSectionsMirror)
+    regroup(blocks, s, view);
 
   // Build the nearest stale sections first, a few per frame.
   if (!gTessBusy(tess)) {
@@ -414,49 +423,78 @@ void install(pl::log::Logger &log) {
   struct Want {
     const char *name, *sig;
     void **out;
+    const char *tail = nullptr;
+    uintptr_t tailOffset = 16;
+    bool optional = false;
   };
+  // Verified unique tails on MC 1.26.70.3 for functions whose game.hpp signature minus 16 bytes is not unique.
+  constexpr const char *kTessBeginTail =
+      "FD 03 00 91 08 60 4A 39 09 54 49 39 08 01 09 2A 28 0E 00 35 F3 03 00 AA";
+  constexpr const char *kAppendBlockTail =
+      "FA 67 1A A9 F8 5F 1B A9 F6 57 1C A9 F4 4F 1D A9 FD 03 06 91 5C D0 3B D5 F3 03 00 AA";
+  constexpr const char *kBlockLookupTail =
+      "FF 03 07 D1 FD 7B 17 A9 FC C3 00 F9 F8 5F 19 A9 F6 57 1A A9 F4 4F 1B A9 FD C3 05 91 58 D0 3B D5 F3 03 00 AA E0 43 00 91";
+  constexpr const char *kMeshDtorTail =
+      "60 26 41 F9 60 00 00 B4 60 2A 01 F9 ? ? ? ? 74 E6 40 F9";
+  void *sigTessEnd = nullptr, *sigMeshDtor = nullptr;
   const Want wants[] = {
-      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin)},
+      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin), kTessBeginTail, 16},
       {"RenderMeshImmediately", sig::RenderMeshImmediately, reinterpret_cast<void **>(&gRenderMesh)},
-      {"AppendTessellatedBlock", sig::AppendTessellatedBlock, reinterpret_cast<void **>(&gAppend)},
+      {"AppendTessellatedBlock", sig::AppendTessellatedBlock, reinterpret_cast<void **>(&gAppend), kAppendBlockTail, 16},
       {"TextureVariantWrap", sig::TextureVariantWrap, reinterpret_cast<void **>(&gWrap)},
-      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry)},
-      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup)},
+      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry), "", 0},
+      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup), kBlockLookupTail, 16},
+      {"TessellatorEnd", sig::TessellatorEnd, &sigTessEnd, nullptr, 16, true},
+      {"MeshDtor", sig::MeshDtor, &sigMeshDtor, kMeshDtorTail, 20, true},
   };
-  std::vector<std::string> sigs;
-  for (const auto &w : wants) sigs.emplace_back(w.sig);
-  const auto found = pl::memory::resolveSignatures(sigs, "libminecraftpe.so");
+  std::vector<SigTarget> targets;
+  targets.reserve(std::size(wants));
+  for (const auto &w : wants) targets.push_back({w.name, w.sig, w.tail, w.tailOffset});
+  std::vector<std::string> fellBack;
+  auto found = resolveWithPrologueFallback(
+      targets, [](const std::vector<std::string> &sigs) { return pl::memory::resolveSignatures(sigs, "libminecraftpe.so"); }, &fellBack);
+  for (const std::string &name : fellBack)
+    log.info("BE-Matica: Textured {} was already hooked by another mod, resolved via prologue-free tail", name);
+  if (!found[sig::BlockRegistry] && found[sig::BlockLookupByName] > 12) {
+    uint32_t insns[3]{};
+    const uintptr_t cand = found[sig::BlockLookupByName] - 12;
+    if (safeRead(reinterpret_cast<const void *>(cand), insns, sizeof(insns)) && looksLikeAdrpAddRet(insns))
+      found[sig::BlockRegistry] = cand;
+  }
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
     if (it == found.end() || !it->second) {
+      if (w.optional) continue;
       log.info("BE-Matica: Textured unavailable (signature not found: {})", w.name);
       return;
     }
     *w.out = reinterpret_cast<void *>(it->second);
   }
-  // No signature of its own yet: it sits 0x4e4 after the plain overload in 26.70.3; used only if its prologue matches.
+  // Slot-0 renderMeshImmediately sits 0x4e4 after the plain overload in 1.26.70.3; accept either exact prologue or
+  // its +0x10 tail (in case another mod hooked its first 16 bytes).
   {
     static constexpr uint32_t kProlog[] = {0xa9bb7bfd, 0xf9000bfc, 0xa9025ff8, 0xa90357f6, 0xa9044ff4, 0x910003fd};
+    static constexpr uint32_t kTail[] = {0xa9044ff4, 0x910003fd, 0xd109c3ff, 0xd53bd058};  // +0x10..+0x20
     const char *cand = reinterpret_cast<const char *>(gRenderMesh) + 0x4e4;
-    uint32_t got[std::size(kProlog)];
-    if (safeRead(cand, got, sizeof(got)) && std::memcmp(got, kProlog, sizeof(got)) == 0)
+    uint32_t got[8]{};
+    if (safeRead(cand, got, sizeof(got)) &&
+        (std::memcmp(got, kProlog, sizeof(kProlog)) == 0 || std::memcmp(got + 4, kTail, sizeof(kTail)) == 0))
       gRenderMeshTex = reinterpret_cast<RenderMeshTexFn>(const_cast<char *>(cand));
     log.info("BE-Matica: Textured slot-0 renderMeshImmediately {}", gRenderMeshTex ? "found" : "NOT found (blocks draw untextured)");
   }
-  if (gRenderMeshTex) {
-    // BL targets inside it (26.60.4: busy check, Tessellator::end, mesh render with slot 0, ~Mesh, tessellator clear).
-    auto blAt = [](unsigned offset) -> void * {
-      const char *pc = reinterpret_cast<const char *>(gRenderMeshTex) + offset;
-      uint32_t insn = 0;
-      if (!safeRead(pc, &insn, 4) || (insn & 0xFC000000u) != 0x94000000u) return nullptr;
-      const int64_t imm = static_cast<int64_t>(static_cast<int32_t>(insn << 6) >> 6) * 4;
-      return const_cast<char *>(pc + imm);
-    };
-    gTessBusy = reinterpret_cast<TessBusyFn>(blAt(0x40));
-    gTessEnd = reinterpret_cast<TessEndFn>(blAt(0x68));
-    gMeshRender = reinterpret_cast<MeshRenderFn>(blAt(0x8c));
-    gMeshDtor = reinterpret_cast<MeshDtorFn>(blAt(0x94));
-    gTessClear = reinterpret_cast<TessClearFn>(blAt(0x9c));
+  if (gRenderMeshTex && sigTessEnd && sigMeshDtor) {
+    // Decode the 5 helper BL targets structurally (no hardcoded offsets), anchored to TessellatorEnd and MeshDtor.
+    uint32_t code[64]{};
+    RenderMeshTexHelpers h{};
+    const auto fnAddr = untag(reinterpret_cast<const void *>(gRenderMeshTex));
+    if (safeRead(reinterpret_cast<const void *>(fnAddr), code, sizeof(code)) &&
+        decodeRenderMeshTexBls(fnAddr, code, std::size(code), untag(sigTessEnd), untag(sigMeshDtor), h)) {
+      gTessBusy = reinterpret_cast<TessBusyFn>(h.tessBusy);
+      gTessEnd = reinterpret_cast<TessEndFn>(h.tessEnd);
+      gMeshRender = reinterpret_cast<MeshRenderFn>(h.meshRender);
+      gMeshDtor = reinterpret_cast<MeshDtorFn>(h.meshDtor);
+      gTessClear = reinterpret_cast<TessClearFn>(h.tessClear);
+    }
     const bool all = gTessBusy && gTessEnd && gMeshRender && gMeshDtor && gTessClear;
     if (!all) gTessBusy = nullptr, gTessEnd = nullptr, gMeshRender = nullptr, gMeshDtor = nullptr, gTessClear = nullptr;
     log.info("BE-Matica: Textured cached meshes {}", all ? "available" : "unavailable (drawing near the camera only)");

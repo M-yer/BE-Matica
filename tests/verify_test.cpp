@@ -2,8 +2,10 @@
 #include "verify.hpp"
 
 #include <cstdio>
+#include <string>
 #include <vector>
 
+using namespace bematica;
 using namespace bematica::verify;
 
 namespace {
@@ -15,6 +17,106 @@ int failures = 0;
       ++failures;                                                 \
     }                                                             \
   } while (0)
+
+nbt::Tag makeCompound(std::initializer_list<std::pair<const char *, nbt::Tag>> fields) {
+  nbt::Tag t;
+  t.type = nbt::Type::Compound;
+  for (const auto &[k, v] : fields) {
+    t.keys.emplace_back(k);
+    t.items.push_back(v);
+  }
+  return t;
+}
+nbt::Tag makeByte(int v) {
+  nbt::Tag t;
+  t.type = nbt::Type::Byte;
+  t.i = v;
+  return t;
+}
+nbt::Tag makeInt(int v) {
+  nbt::Tag t;
+  t.type = nbt::Type::Int;
+  t.i = v;
+  return t;
+}
+nbt::Tag makeStr(const char *s) {
+  nbt::Tag t;
+  t.type = nbt::Type::String;
+  t.s = s;
+  return t;
+}
+BlockState makeBlock(const char *name, std::initializer_list<std::pair<const char *, nbt::Tag>> fields) {
+  BlockState b;
+  b.name = name;
+  b.states = makeCompound(fields);
+  return b;
+}
+
+void testStateComparison() {
+  const View id{};
+  // Door: open_bit is dynamic (opening a door must NOT cause WrongState), facing & hinge ARE checked.
+  const BlockState door = makeBlock("minecraft:oak_door", {
+      {"minecraft:cardinal_direction", makeStr("north")},
+      {"door_hinge_bit", makeByte(0)},
+      {"upper_block_bit", makeByte(0)},
+      {"open_bit", makeByte(0)},
+  });
+  CHECK(hasStaticStates(door));
+  CHECK(statesMatch(door, id, makeCompound({{"minecraft:cardinal_direction", makeStr("north")},
+                                            {"door_hinge_bit", makeByte(0)},
+                                            {"upper_block_bit", makeByte(0)},
+                                            {"open_bit", makeByte(1)}})));  // open -> still Correct
+  CHECK(!statesMatch(door, id, makeCompound({{"minecraft:cardinal_direction", makeStr("south")},
+                                             {"door_hinge_bit", makeByte(0)},
+                                             {"upper_block_bit", makeByte(0)},
+                                             {"open_bit", makeByte(0)}})));  // wrong facing -> WrongState
+
+  // Redstone dust: redstone_signal is dynamic -> hasStaticStates is false, never WrongState.
+  const BlockState dust = makeBlock("minecraft:redstone_wire", {{"redstone_signal", makeInt(0)}});
+  CHECK(!hasStaticStates(dust));
+  CHECK(statesMatch(dust, id, makeCompound({{"redstone_signal", makeInt(15)}})));
+
+  // Lever: open_bit (flipped on/off) ignored, lever_direction checked (including rotated hologram).
+  const BlockState lever = makeBlock("minecraft:lever", {{"lever_direction", makeStr("north")}, {"open_bit", makeByte(0)}});
+  CHECK(statesMatch(lever, id, makeCompound({{"lever_direction", makeStr("north")}, {"open_bit", makeByte(1)}})));
+  CHECK(!statesMatch(lever, id, makeCompound({{"lever_direction", makeStr("west")}, {"open_bit", makeByte(0)}})));
+  CHECK(statesMatch(lever, View{.rotation = 1}, makeCompound({{"lever_direction", makeStr("east")}, {"open_bit", makeByte(1)}})));
+
+  // Repeater: facing and repeater_delay checked; extra dynamic states ignored.
+  const BlockState rep = makeBlock("minecraft:unpowered_repeater", {
+      {"minecraft:cardinal_direction", makeStr("east")},
+      {"repeater_delay", makeInt(2)},
+  });
+  CHECK(statesMatch(rep, id, makeCompound({{"minecraft:cardinal_direction", makeStr("east")}, {"repeater_delay", makeInt(2)}})));
+  CHECK(!statesMatch(rep, id, makeCompound({{"minecraft:cardinal_direction", makeStr("east")}, {"repeater_delay", makeInt(0)}})));
+
+  // Comparator: output_lit_bit ignored, output_subtract_bit checked.
+  const BlockState cmp = makeBlock("minecraft:unpowered_comparator", {
+      {"minecraft:cardinal_direction", makeStr("south")},
+      {"output_subtract_bit", makeByte(1)},
+      {"output_lit_bit", makeByte(0)},
+  });
+  CHECK(statesMatch(cmp, id, makeCompound({{"minecraft:cardinal_direction", makeStr("south")},
+                                           {"output_subtract_bit", makeByte(1)},
+                                           {"output_lit_bit", makeByte(1)}})));
+  CHECK(!statesMatch(cmp, id, makeCompound({{"minecraft:cardinal_direction", makeStr("south")},
+                                            {"output_subtract_bit", makeByte(0)},
+                                            {"output_lit_bit", makeByte(0)}})));
+
+  // Chest: cardinal_direction matches with or without minecraft: prefix.
+  const BlockState chest = makeBlock("minecraft:chest", {{"minecraft:cardinal_direction", makeStr("west")}});
+  CHECK(statesMatch(chest, id, makeCompound({{"cardinal_direction", makeStr("west")}})));
+  CHECK(!statesMatch(chest, id, makeCompound({{"cardinal_direction", makeStr("east")}})));
+
+  // Stairs rotated +90 deg clockwise: east (0) -> south (2).
+  const BlockState stairs = makeBlock("minecraft:oak_stairs", {{"weirdo_direction", makeInt(0)}, {"upside_down_bit", makeByte(1)}});
+  CHECK(statesMatch(stairs, View{.rotation = 1}, makeCompound({{"weirdo_direction", makeInt(2)}, {"upside_down_bit", makeByte(1)}})));
+  CHECK(!statesMatch(stairs, View{.rotation = 1}, makeCompound({{"weirdo_direction", makeInt(0)}, {"upside_down_bit", makeByte(1)}})));
+
+  // Fallback safety: when actualStates is empty or omits a state key, never emit a false WrongState.
+  CHECK(statesMatch(stairs, id, makeCompound({})));
+  CHECK(statesMatch(stairs, id, makeCompound({{"upside_down_bit", makeByte(1)}})));
+}
 }  // namespace
 
 int main() {
@@ -63,6 +165,7 @@ int main() {
   CHECK(m.quads[0].r == 1.0f && m.quads[0].g < 0.5f);  // red first
   CHECK(buildMarkers(marked, 1).quads.size() == 12);
   CHECK(buildMarkers({}, 5).quads.empty());
+  testStateComparison();
 
   if (failures) return 1;
   std::printf("verify_test: ok\n");

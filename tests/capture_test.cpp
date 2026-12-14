@@ -4,6 +4,7 @@
 #include "mcstructure.hpp"
 #include "mesh.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -129,6 +130,50 @@ void materials() {
   CHECK((unpackWorld(packWorld(-3, 70, -1000)) == std::array<int, 3>{-3, 70, -1000}));
 }
 
+void meshSectionsAndBudget() {
+  // Large 64x32x64 (131k cells) hollow/ribbed structure to exercise section partitioning, culling, and build speed.
+  Structure s;
+  s.size = {64, 32, 64};
+  s.palette = {describe(1), describe(2)};
+  s.layers[0].assign(s.volume(), 0);
+  s.layers[1].assign(s.volume(), -1);
+  for (int x = 0; x < 64; ++x)
+    for (int y = 0; y < 32; ++y)
+      for (int z = 0; z < 64; ++z)
+        if ((x & 1) == 0 && (y & 1) == 0 && (z & 1) == 0) s.layers[0][s.index(x, y, z)] = 1;  // 16384 isolated blocks -> 98304 quads
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const HologramMesh mesh = buildMesh(s, {0, 64, 0}, {}, 200000);
+  const auto buildMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  CHECK(mesh.quads.size() == 16384 * 6);
+  CHECK(mesh.blockLines.size() == 16384 * 12);
+  CHECK(mesh.hasOutlines && mesh.sections.size() == 4 * 2 * 4);  // 32 sections of 16^3
+
+  size_t secQuads = 0, secLines = 0;
+  for (const auto &sec : mesh.sections) secQuads += sec.quadCount, secLines += sec.lineCount;
+  CHECK(secQuads == mesh.quads.size() && secLines == mesh.blockLines.size());
+
+  // Outlines disabled skips all blockLines work.
+  const HologramMesh noOut = buildMesh(s, {0, 64, 0}, {}, 200000, nullptr, nullptr, false);
+  CHECK(!noOut.hasOutlines && noOut.blockLines.empty() && noOut.quads.size() == mesh.quads.size());
+
+  // Section culling: standing at (0, 64, 0), per-frame budgets cap work and sort nearest-first.
+  std::vector<uint32_t> qSecs, lSecs;
+  selectVisibleSections(mesh.sections, {0.0f, 64.0f, 0.0f}, 96.0f, 48.0f, 32768, 24576, qSecs, lSecs);
+  CHECK(!qSecs.empty() && qSecs.size() < mesh.sections.size());
+  CHECK(!lSecs.empty() && lSecs.size() < mesh.sections.size());
+  // First selected section must be the closest one to (0, 64, 0).
+  const auto &first = mesh.sections[qSecs[0]];
+  CHECK(first.center.x < 16.0f && first.center.y < 80.0f && first.center.z < 16.0f);
+
+  // Far away: all sections culled cleanly (overall bounding-box outline still exists in mesh.lines).
+  selectVisibleSections(mesh.sections, {500.0f, 64.0f, 500.0f}, 96.0f, 48.0f, 32768, 24576, qSecs, lSecs);
+  CHECK(qSecs.empty() && lSecs.empty() && mesh.lines.size() == 12);
+
+  std::printf("mesh benchmark: 131k cells (98k quads, 196k lines, %zu sections) built in %lld ms\n",
+              mesh.sections.size(), static_cast<long long>(buildMs));
+}
+
 }  // namespace
 
 int main() {
@@ -136,6 +181,7 @@ int main() {
   unloadedChunks();
   limits();
   materials();
+  meshSectionsAndBudget();
   if (failures) {
     std::printf("%d failures\n", failures);
     return 1;

@@ -408,8 +408,13 @@ std::string archiveStamp(const std::string &archivePath) {
 }
 
 std::string archiveStamp(const std::vector<std::string> &archivePaths) {
+  std::vector<std::string> parts;
+  parts.reserve(archivePaths.size());
+  for (const std::string &p : archivePaths) parts.push_back(archiveStamp(p));
+  // directory_iterator order varies across runs; sort so split-APK cache stamps stay deterministic.
+  std::sort(parts.begin(), parts.end());
   std::string stamp;
-  for (const std::string &p : archivePaths) stamp += (stamp.empty() ? "" : "+") + archiveStamp(p);
+  for (const std::string &part : parts) stamp += (stamp.empty() ? "" : "+") + part;
   return stamp;
 }
 
@@ -534,7 +539,7 @@ bool loadAtlas(const std::string &path, const std::string &stamp, TextureAtlas &
     }
   }
   std::fclose(f);
-  if (!ok) return false;
+  if (!ok || a.tiles.empty() || a.blocks.empty()) return false;
   out = std::move(a);
   return true;
 }
