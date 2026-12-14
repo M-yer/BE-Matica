@@ -121,6 +121,29 @@ int main() {
     CHECK(!r.active());
   }
 
+  // 5. Server/Realms capability gating: remote servers disable server-thread-only helpers so no jobs get stuck,
+  //    while keeping legit client-side paths and respecting the printer opt-in rule.
+  {
+    const auto local = bematica::easyplace::detail::capabilities(true, true, false, true);
+    CHECK(local.serverOrient && local.serverFacing && local.serverInventoryMove && local.serverCreativeInject);
+    CHECK(local.serverAutoSneak && local.serverPaste);
+    CHECK(local.clientHotbarSelect && local.clientPickBlock && local.printer);
+
+    const auto localNoHook = bematica::easyplace::detail::capabilities(true, false, false, false);
+    CHECK(!localNoHook.serverAutoSneak && !localNoHook.printer);
+
+    const auto remoteDefault = bematica::easyplace::detail::capabilities(false, true, false, true);
+    CHECK(!remoteDefault.serverOrient && !remoteDefault.serverFacing);
+    CHECK(!remoteDefault.serverInventoryMove && !remoteDefault.serverCreativeInject);
+    CHECK(!remoteDefault.serverAutoSneak && !remoteDefault.serverPaste);
+    CHECK(remoteDefault.clientHotbarSelect && remoteDefault.clientPickBlock);
+    CHECK(!remoteDefault.printer);  // printer stays off on remote servers without explicit opt-in
+
+    const auto remoteOptIn = bematica::easyplace::detail::capabilities(false, true, true, true);
+    CHECK(!remoteOptIn.serverOrient && !remoteOptIn.serverCreativeInject && !remoteOptIn.serverPaste);
+    CHECK(remoteOptIn.printer && remoteOptIn.clientHotbarSelect && remoteOptIn.clientPickBlock);
+  }
+
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return EXIT_FAILURE;

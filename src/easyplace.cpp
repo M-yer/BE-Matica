@@ -79,9 +79,6 @@ int64_t nowMs() {
 }
 // Singleplayer (or a world this device hosts) runs its server in-process; on a remote server it never ticks here.
 bool localWorld() { return nowMs() - gServerSeenMs.load(std::memory_order_relaxed) < 2000; }
-bool printerActive() {
-  return gPrinter.load(std::memory_order_relaxed) && (localWorld() || gPrinterServers.load(std::memory_order_relaxed));
-}
 std::function<void(const std::string &)> gMessage;
 std::function<void()> gLayerDone;
 pl::log::Logger *gLog = nullptr;
@@ -102,6 +99,11 @@ thread_local bool tInside = false;  // our own calls into buildBlock pass straig
 // call. The server handles it on its own thread after our client call returned, so the record outlives the call.
 std::atomic<UseItemOnFn> gUseOnOrig{nullptr};
 void *gUseOnTarget = nullptr;
+detail::Capabilities currentCaps() {
+  return detail::capabilities(localWorld(), gPrinter.load(std::memory_order_relaxed),
+                              gPrinterServers.load(std::memory_order_relaxed), gUseOnTarget != nullptr);
+}
+bool printerActive() { return currentCaps().printer; }
 std::mutex gSneakMutex;
 struct SneakClick {
   bool armed = false;
@@ -336,8 +338,9 @@ bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t
                        : Cell{target[0] - kFaceDir[face][0], target[1] - kFaceDir[face][1],
                               target[2] - kFaceDir[face][2]};
     // Clicking a barrel/chest opens it unless the player sneaks; when sneaking it places with the right facing.
+    // Auto-sneak patches ServerPlayer's MoveInputComponent in useItemOn, so on remote servers ask the player to sneak.
     const bool useSupport = !air && !w.isAir(n) && interactable(w, n);
-    const bool autoSneak = gUseOnTarget != nullptr;
+    const bool autoSneak = currentCaps().serverAutoSneak;
     if (step == 0 && useSupport && !autoSneak) say("Sneak while tapping here");
     if (!air && (w.isAir(n) || (otherSupport && step > 0 && interactable(w, n)))) continue;
     const BlockPos pos{n[0], n[1], n[2]};
@@ -1140,6 +1143,7 @@ uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
 
 // Posts a move of `expected` from the main inventory to the hotbar. True while the move is in flight.
 bool queueMove(const InventoryView &view, const Wanted &w) {
+  if (!currentCaps().serverInventoryMove) return false;
   if (!gServerTickOrig.load(std::memory_order_acquire) || !gItemStackCopy || !gItemStackHasItem) return false;
   if (gMoveFailedFor.load(std::memory_order_relaxed) == w.key()) return false;
   bool inMain = false;
@@ -1176,6 +1180,7 @@ const void *defaultBlock(const void *type) {
 
 // Creative only: posts a job that builds a stack of the wanted block straight into the hotbar. True while in flight.
 bool queueInject(const InventoryView &view, const Wanted &w) {
+  if (!currentCaps().serverCreativeInject) return false;
   const bool byName = !w.itemName.empty() && gItemStackFromName;
   if (!gServerTickOrig.load(std::memory_order_acquire) || !(gItemStackFromBlock || byName) || !gItemStackHasItem) return false;
   if (gMoveFailedFor.load(std::memory_order_relaxed) == w.key()) return false;
@@ -1381,6 +1386,7 @@ bool buildFacing(const Context &ctx, const Cell &cell, FacingJob &out) {
 
 // Called before the placement is sent, so the server finds the job when it places the block. True if one was posted.
 bool postFacing(const Context &ctx, const Cell &cell) {
+  if (!currentCaps().serverFacing) return false;
   FacingJob job;
   if (!buildFacing(ctx, cell, job)) return false;
   job.expires = std::chrono::steady_clock::now() + kFacingLife;
@@ -1430,6 +1436,7 @@ bool fillWants(const BlockState &bs, const View &view, OrientJob &job) {
 }
 
 void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
+  if (!currentCaps().serverOrient) return;
   if (!gSetBlock || !gMakeCtx || !gStateByName || !gServerTickOrig.load(std::memory_order_acquire)) return;
   const Structure &st = *ctx.h.structure;
   const int32_t idx = expectedAt(st, ctx.h.origin, ctx.h.view, cell);
@@ -2001,7 +2008,13 @@ bool inventoryCounts(const void *levelRenderer, std::map<std::string, size_t> &o
 
 void setPrinter(bool on) { gPrinter = on; }
 void setPrinterOnServers(bool on) { gPrinterServers = on; }
-void paste() { gPasteWanted = true; }
+void paste() {
+  if (!currentCaps().serverPaste) {
+    say("Paste works in singleplayer or your own world only");
+    return;
+  }
+  gPasteWanted = true;
+}
 bool inLocalWorld() { return localWorld(); }
 
 }  // namespace bematica::easyplace

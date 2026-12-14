@@ -161,6 +161,35 @@ private:
   std::vector<uint64_t> retry_;
 };
 
+// Capabilities gated by whether this device runs the world's server (singleplayer/host) vs a remote server/Realm.
+// Remote servers have no in-process ServerPlayer, so server-thread helpers stay off (never posting stuck jobs)
+// while legit client-side paths (hotbar select, creative BlockPickRequest, face-driven clicks, opt-in printer) remain.
+struct Capabilities {
+  bool serverOrient = false;
+  bool serverFacing = false;
+  bool serverInventoryMove = false;
+  bool serverCreativeInject = false;
+  bool serverAutoSneak = false;
+  bool serverPaste = false;
+  bool clientHotbarSelect = false;
+  bool clientPickBlock = false;
+  bool printer = false;
+};
+
+inline Capabilities capabilities(bool isLocalWorld, bool printerOn, bool printerServersOn, bool hasUseOnHook) {
+  return {
+      .serverOrient = isLocalWorld,
+      .serverFacing = isLocalWorld,
+      .serverInventoryMove = isLocalWorld,
+      .serverCreativeInject = isLocalWorld,
+      .serverAutoSneak = isLocalWorld && hasUseOnHook,
+      .serverPaste = isLocalWorld,
+      .clientHotbarSelect = true,
+      .clientPickBlock = true,
+      .printer = printerOn && (isLocalWorld || printerServersOn),
+  };
+}
+
 }  // namespace detail
 
 }  // namespace bematica::easyplace
