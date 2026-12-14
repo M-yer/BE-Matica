@@ -282,52 +282,70 @@ private:
       if (scanLocked())
         status_ = files_.empty() ? "No structures yet" : std::to_string(files_.size()) + " structures found";
     } else if (key == "panelstyle") {
-      panelStyle_ = value == "flat" ? 0 : value == "minecraft" ? 1 : 2;
+      const auto style = oreui::parsePanelStyle(value);
+      if (!style || *style == panelStyle_) return;
+      panelStyle_ = *style;
       applyPanelStyle();
       panel_.restyle();
       saveSettingsLocked();
-      return;
+    } else if (key == "mcstyle") {
+      const int style = oreui::parseBool(value) ? 1 : 0;
+      if (style == panelStyle_) return;
+      panelStyle_ = style;
+      applyPanelStyle();
+      panel_.restyle();
+      saveSettingsLocked();
     } else if (key == "textured") {
-      texturedOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == texturedOn_) return;
+      texturedOn_ = on;
       textured::setEnabled(texturedOn_);
       saveSettingsLocked();
     } else if (key == "hologram") {
-      hologramOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == hologramOn_) return;
+      hologramOn_ = on;
       hologram::setVisible(enabled_ && hologramOn_);
       saveSettingsLocked();
     } else if (key == "easyplace") {
-      easyPlaceOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == easyPlaceOn_) return;
+      easyPlaceOn_ = on;
       easyplace::setEnabled(easyPlaceOn_);
       saveSettingsLocked();
-      syncLayerLocked();
-      return;
     } else if (key == "printer") {
-      printerOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == printerOn_) return;
+      printerOn_ = on;
       easyplace::setPrinter(printerOn_);
       saveSettingsLocked();
-      return;
     } else if (key == "printer_servers") {
-      printerServersOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == printerServersOn_) return;
+      printerServersOn_ = on;
       easyplace::setPrinterOnServers(printerServersOn_);
       saveSettingsLocked();
-      return;
     } else if (key == "paste") {
       if (loadedName_.empty()) return panel_.toast("Load a structure first");
       if (!easyplace::inLocalWorld()) return panel_.toast("Paste works in singleplayer or your own world only");
       easyplace::paste();
       return;
     } else if (key == "autoselect") {
-      autoSelectOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == autoSelectOn_) return;
+      autoSelectOn_ = on;
       easyplace::setAutoSelect(autoSelectOn_);
       saveSettingsLocked();
-      return;
     } else if (key == "airplace") {
-      airPlaceOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == airPlaceOn_) return;
+      airPlaceOn_ = on;
       easyplace::setAirPlace(airPlaceOn_);
       saveSettingsLocked();
-      return;
     } else if (key == "lock") {
-      locked_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == locked_) return;
+      locked_ = on;
       saveSettingsLocked();
       panel_.toast(locked_ ? "Placement locked" : "Placement unlocked");
     } else if (key == "scope") {
@@ -337,12 +355,18 @@ private:
       refreshMaterialsLocked();
       return;
     } else if (key == "autolock" || key == "remember") {
-      (key == "autolock" ? autoLockOn_ : rememberOn_) = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      bool &flag = key == "autolock" ? autoLockOn_ : rememberOn_;
+      if (on == flag) return;
+      flag = on;
       saveSettingsLocked();
     } else if (key == "autolock_pct") {
-      autoLockPct_ = std::clamp(std::atoi(std::string(value).c_str()), 1, 100);
+      const int v = std::clamp(std::atoi(std::string(value).c_str()), 1, 100);
+      if (v == autoLockPct_) return;
+      autoLockPct_ = v;
       saveSettingsLocked();
-      return;  // no page change needed while the slider is dragged
+      publishLocked(false);  // keep schemaJson_/Ore UI current without resetting a dragged launcher slider
+      return;
     } else if (key == "origin_x" || key == "origin_y" || key == "origin_z") {
       // Typed coordinates apply once they are a whole number; half-typed text ("-") is ignored.
       const std::string text(value);
@@ -355,6 +379,7 @@ private:
       origin_[key.back() - 'x'] = static_cast<int>(v);
       originTyped_ = true;
       hologram::setOrigin(origin_);
+      publishLocked(false);
       return;
     } else if (key == "move") {
       if (locked_) return panel_.toast("Placement is locked");
@@ -364,37 +389,49 @@ private:
     } else if (onPlacementLocked(key, value)) {
       return;  // hologram-only change; the page stays as it is
     } else if (key == "lookat") {
-      lookOn_ = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
+      if (on == lookOn_) return;
+      lookOn_ = on;
       applyLookLocked();
       saveSettingsLocked();
     } else if (key == "helplang") {
-      helpLang_ = value == "en" || value == "es" || value == "pt" ? std::string(value) : "auto";
+      const std::string lang = value == "en" || value == "es" || value == "pt" ? std::string(value) : "auto";
+      if (lang == helpLang_) return;
+      helpLang_ = lang;
       saveSettingsLocked();
     } else if (key == "outlines" || key == "fill") {
-      const bool on = value == "true" || value == "1";
-      (key == "outlines" ? outlinesOn_ : fillOn_) = on;
+      const bool on = oreui::parseBool(value);
+      bool &flag = key == "outlines" ? outlinesOn_ : fillOn_;
+      if (on == flag) return;
+      flag = on;
       hologram::setOutlines(outlinesOn_);
       hologram::setFill(fillOn_);
       saveSettingsLocked();
     } else if (key.starts_with("verify")) {
-      const bool on = value == "true" || value == "1";
+      const bool on = oreui::parseBool(value);
       const int n = std::clamp(std::atoi(std::string(value).c_str()), 0, 100);
-      if (key == "verify") verify_.on = on;
-      else if (key == "verify_progress") verify_.progressLine = on;
-      else if (key == "verify_wrong") verify_.wrongBlock = on;
-      else if (key == "verify_orient") verify_.wrongOrientation = on;
-      else if (key == "verify_extra") verify_.extra = on;
-      else if (key == "verify_fill") verify_.fillOpacity = n;
-      else if (key == "verify_outline") verify_.outlineOpacity = n;
+      if (key == "verify") { if (on == verify_.on) return; verify_.on = on; }
+      else if (key == "verify_progress") { if (on == verify_.progressLine) return; verify_.progressLine = on; }
+      else if (key == "verify_wrong") { if (on == verify_.wrongBlock) return; verify_.wrongBlock = on; }
+      else if (key == "verify_orient") { if (on == verify_.wrongOrientation) return; verify_.wrongOrientation = on; }
+      else if (key == "verify_extra") { if (on == verify_.extra) return; verify_.extra = on; }
+      else if (key == "verify_fill") { if (n == verify_.fillOpacity) return; verify_.fillOpacity = n; }
+      else if (key == "verify_outline") { if (n == verify_.outlineOpacity) return; verify_.outlineOpacity = n; }
       else return;
       applyVerify();
       saveSettingsLocked();
-      if (key.ends_with("fill") || key.ends_with("outline")) return;  // slider: no page change needed
+      if (key.ends_with("fill") || key.ends_with("outline")) {
+        publishLocked(false);  // slider: keep schemaJson_/Ore UI in sync without resetting launcher drag
+        return;
+      }
     } else if (key == "opacity") {
-      opacity_ = std::clamp(std::atoi(std::string(value).c_str()), 10, 100);
+      const int v = std::clamp(std::atoi(std::string(value).c_str()), 10, 100);
+      if (v == opacity_) return;
+      opacity_ = v;
       hologram::setOpacity(opacity_ / 100.0f);
       saveSettingsLocked();
-      return;  // no page change needed while the slider is dragged
+      publishLocked(false);
+      return;
     } else {
       return;
     }
@@ -632,7 +669,7 @@ private:
 
   bool setMapOption(std::string_view key, std::string_view value) {
     if (key == "map_palette") {
-      editPalette_ = value == "true" || value == "1";
+      editPalette_ = oreui::parseBool(value);
       return true;
     }
     if (value.size() != 1 || value[0] < '0' || value[0] > '3') return false;
@@ -1045,7 +1082,7 @@ private:
   }
 
   // Rebuilds the settings page (the file list and material list change at runtime) and the overlay.
-  void publishLocked() {
+  void publishLocked(bool pushLauncher = true) {
     syncLayerLocked();
     using N = mm::ConfigNodeV2;
     using T = mm::ConfigControlTypeV2;
@@ -1195,11 +1232,16 @@ private:
     addSettingsNodesLocked(schema);
     addHelpNodes(schema);
 
-    publishing_ = true;
-    schemaJson_ = schema.toJson();
-    if (!mm::setConfigSchemaJson(kModule, schemaJson_)) ctx_->logger().warn("BE-Matica: settings page rejected");
-    oreui::refresh(schemaJson_);
-    publishing_ = false;
+    std::string next = schema.toJson();
+    if (next != schemaJson_) {
+      schemaJson_ = std::move(next);
+      if (pushLauncher) {
+        publishing_ = true;
+        if (!mm::setConfigSchemaJson(kModule, schemaJson_)) ctx_->logger().warn("BE-Matica: settings page rejected");
+        publishing_ = false;
+      }
+      oreui::refresh(schemaJson_);
+    }
     syncPanelLocked();
   }
 
@@ -1254,38 +1296,41 @@ private:
   void loadSettings() {
     std::ifstream in(settingsFile());
     for (std::string key, value; std::getline(in, key, '=') && std::getline(in, value);) {
-      if (key == "easyplace") easyPlaceOn_ = value == "1";
-      else if (key == "airplace") airPlaceOn_ = value == "1";
-      else if (key == "autoselect") autoSelectOn_ = value == "1";
-      else if (key == "hologram") hologramOn_ = value == "1";
-      else if (key == "textured") texturedOn_ = value == "1";
-      else if (key == "mcstyle") panelStyle_ = value == "1" ? 1 : 0;  // before "panelstyle" existed
-      else if (key == "panelstyle") panelStyle_ = std::clamp(std::atoi(value.c_str()), 0, 2);
-      else if (key == "printer") printerOn_ = value == "1";
-      else if (key == "printer_servers") printerServersOn_ = value == "1";
-      else if (key == "outlines") outlinesOn_ = value == "1";
-      else if (key == "fill") fillOn_ = value == "1";
+      if (!value.empty() && value.back() == '\r') value.pop_back();
+      if (key == "easyplace") easyPlaceOn_ = oreui::parseBool(value);
+      else if (key == "airplace") airPlaceOn_ = oreui::parseBool(value);
+      else if (key == "autoselect") autoSelectOn_ = oreui::parseBool(value);
+      else if (key == "hologram") hologramOn_ = oreui::parseBool(value);
+      else if (key == "textured") texturedOn_ = oreui::parseBool(value);
+      else if (key == "mcstyle") panelStyle_ = oreui::parseBool(value) ? 1 : 0;  // before "panelstyle" existed
+      else if (key == "panelstyle") {
+        if (const auto st = oreui::parsePanelStyle(value)) panelStyle_ = *st;
+      }
+      else if (key == "printer") printerOn_ = oreui::parseBool(value);
+      else if (key == "printer_servers") printerServersOn_ = oreui::parseBool(value);
+      else if (key == "outlines") outlinesOn_ = oreui::parseBool(value);
+      else if (key == "fill") fillOn_ = oreui::parseBool(value);
       else if (key == "opacity") opacity_ = std::clamp(std::atoi(value.c_str()), 10, 100);
-      else if (key == "verify") verify_.on = value == "1";
-      else if (key == "verify_progress") verify_.progressLine = value == "1";
-      else if (key == "verify_wrong") verify_.wrongBlock = value == "1";
-      else if (key == "verify_orient") verify_.wrongOrientation = value == "1";
-      else if (key == "verify_extra") verify_.extra = value == "1";
+      else if (key == "verify") verify_.on = oreui::parseBool(value);
+      else if (key == "verify_progress") verify_.progressLine = oreui::parseBool(value);
+      else if (key == "verify_wrong") verify_.wrongBlock = oreui::parseBool(value);
+      else if (key == "verify_orient") verify_.wrongOrientation = oreui::parseBool(value);
+      else if (key == "verify_extra") verify_.extra = oreui::parseBool(value);
       else if (key == "verify_fill") verify_.fillOpacity = std::clamp(std::atoi(value.c_str()), 0, 100);
       else if (key == "verify_outline") verify_.outlineOpacity = std::clamp(std::atoi(value.c_str()), 0, 100);
       else if (key == "structure") savedName_ = value;
       else if (key == "folder" && !value.empty()) folderDir_ = value;  // set in game; overrides the launcher setting
       else if (key == "origin") haveOrigin_ = std::sscanf(value.c_str(), "%d,%d,%d", &origin_[0], &origin_[1], &origin_[2]) == 3;
       else if (key == "rotation") savedView_.rotation = std::clamp(std::atoi(value.c_str()), 0, 3);
-      else if (key == "mirror") savedView_.mirror = value == "1";
+      else if (key == "mirror") savedView_.mirror = oreui::parseBool(value);
       else if (key == "layers") savedView_.layers = static_cast<View::Layers>(std::clamp(std::atoi(value.c_str()), 0, 2));
       else if (key == "layer") savedView_.layer = std::max(0, std::atoi(value.c_str()));
-      else if (key == "scope") scopeVisible_ = value == "1";
-      else if (key == "locked") locked_ = value == "1";
-      else if (key == "autolock") autoLockOn_ = value == "1";
+      else if (key == "scope") scopeVisible_ = oreui::parseBool(value);
+      else if (key == "locked") locked_ = oreui::parseBool(value);
+      else if (key == "autolock") autoLockOn_ = oreui::parseBool(value);
       else if (key == "autolock_pct") autoLockPct_ = std::clamp(std::atoi(value.c_str()), 1, 100);
-      else if (key == "remember") rememberOn_ = value == "1";
-      else if (key == "lookat") lookOn_ = value == "1";
+      else if (key == "remember") rememberOn_ = oreui::parseBool(value);
+      else if (key == "lookat") lookOn_ = oreui::parseBool(value);
       else if (key == "helplang") helpLang_ = value == "en" || value == "es" || value == "pt" ? value : "auto";
       else if (key == "subs")
         for (size_t start = 0; start < value.size();) {

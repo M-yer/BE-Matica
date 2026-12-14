@@ -45,5 +45,25 @@ int main() {
   assert((toSetting(main, "autolock", Kind::Bool, true, 0, "")->second == "true"));
   assert((toSetting(main, "autolock_pct", Kind::Number, false, 25, "")->second == "25"));
   assert(!toSetting(main, "$back", Kind::Button, false, 0, ""));
+
+  // Case-insensitive, whitespace-trimmed boolean and panel-style parsing (BUG-08).
+  for (const char *t : {"true", "True", "TRUE", " 1 ", "on", "ON", "yes", "Yes"}) assert(parseBool(t));
+  for (const char *f : {"false", "False", "0", "off", "no", "", "   ", "maybe"}) assert(!parseBool(f));
+  assert(parsePanelStyle("flat") == 0 && parsePanelStyle("FLAT") == 0 && parsePanelStyle("0") == 0);
+  assert(parsePanelStyle("minecraft") == 1 && parsePanelStyle("Minecraft") == 1 && parsePanelStyle("1") == 1);
+  assert(parsePanelStyle("oreui") == 2 && parsePanelStyle("Ore UI") == 2 && parsePanelStyle("2") == 2);
+  assert(!parsePanelStyle("unknown"));
+  // Mixed-case "False" / "off" in schema current_value must be treated as falsy by buildPage().
+  const std::string mixedCaseSchema = R"({"version":2,"default_category":"settings",
+    "categories":[{"id":"settings","title":"Settings","description":""}],
+    "nodes":[
+      {"id":"a","key":"a","category":"settings","title":"A","section":"","type":"toggle","current_value":"False"},
+      {"id":"b","key":"b","category":"settings","title":"B","section":"","type":"toggle","current_value":"True"},
+      {"id":"c","key":"c","category":"settings","title":"C","section":"","type":"toggle","current_value":"off",
+       "visible_when":[{"key":"a","op":"truthy","value":""}]}]})";
+  const json mc = json::parse(buildPage(mixedCaseSchema, "settings").spec);
+  assert(mc["controls"].size() == 3);  // $back, a (false), b (true); c hidden because a is "False"
+  assert(mc["controls"][1]["value"] == false && mc["controls"][2]["value"] == true);
+
   std::puts("Ore UI tests passed");
 }

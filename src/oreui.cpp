@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <nlohmann/json.hpp>
 
+#include <cctype>
 #include <cmath>
 #include <mutex>
 
@@ -14,6 +15,16 @@ using nlohmann::json;
 
 namespace {
 
+std::string normLower(std::string_view v) {
+  size_t a = 0, b = v.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(v[a]))) ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(v[b - 1]))) --b;
+  std::string out;
+  out.reserve(b - a);
+  for (size_t i = a; i < b; ++i) out += static_cast<char>(std::tolower(static_cast<unsigned char>(v[i])));
+  return out;
+}
+
 constexpr const char *kHome = "", *kBack = "$back", *kCategoryPrefix = "$cat:";
 
 std::string str(const json &j, const char *key) {
@@ -21,7 +32,10 @@ std::string str(const json &j, const char *key) {
   return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
-bool truthy(const std::string &v) { return !v.empty() && v != "false" && v != "0"; }
+bool truthy(const std::string &v) {
+  const std::string n = normLower(v);
+  return !n.empty() && n != "false" && n != "0" && n != "off" && n != "no";
+}
 
 // The launcher's visible_when rules, evaluated against the current values in the schema.
 bool visible(const json &node, const std::map<std::string, std::string> &values) {
@@ -47,6 +61,19 @@ double number(const std::string &s, double fallback) {
 }
 
 }  // namespace
+
+bool parseBool(std::string_view value) {
+  const std::string n = normLower(value);
+  return n == "true" || n == "1" || n == "on" || n == "yes";
+}
+
+std::optional<int> parsePanelStyle(std::string_view value) {
+  const std::string n = normLower(value);
+  if (n == "flat" || n == "0") return 0;
+  if (n == "minecraft" || n == "classic" || n == "1") return 1;
+  if (n == "oreui" || n == "ore ui" || n == "2") return 2;
+  return std::nullopt;
+}
 
 Page buildPage(const std::string &schemaJson, const std::string &category) {
   Page page;

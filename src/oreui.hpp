@@ -5,10 +5,16 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace bematica::oreui {
+
+// Case-insensitive, whitespace-trimmed boolean parsing for launcher/DDUI/settings values ("true"/"1"/"on"/"yes").
+bool parseBool(std::string_view value);
+// Parses panel style choice values ("flat"/"0" -> 0, "minecraft"/"classic"/"1" -> 1, "oreui"/"ore ui"/"2" -> 2).
+std::optional<int> parsePanelStyle(std::string_view value);
 
 // One screen: the DDUI form spec, and what each control means for the settings.
 struct Page {
