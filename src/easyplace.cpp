@@ -679,14 +679,16 @@ bool findStateAt(uintptr_t type, unsigned mapOff, uint64_t key, StateDesc &out) 
   return false;
 }
 
-// Where Block / BlockType / BlockState keep the fields orientation needs. Seeded with the 1.21 values and checked once
-// against oak stairs on the running game, since game updates move them (1.26 builds were never re-measured).
+// Where Block / BlockType / BlockState keep the fields orientation needs. Seeded with the 1.26.70.3 values and checked
+// against oak stairs on the running game so a future game update that shifts them still calibrates cleanly.
 struct StateLayout {
-  unsigned perms = off::BlockType_permutations, data = 0x128, stateMap = 0x1B0, stateId = 8, stateHash = 0x18;
+  unsigned perms = off::BlockType_permutations, data = off::Block_data, stateMap = off::BlockType_stateMap,
+           stateId = off::BlockState_id, stateHash = off::BlockState_hash;
   bool ok = false;
 };
 StateLayout gLayout;
-std::once_flag gLayoutOnce;
+std::mutex gLayoutMu;
+std::atomic_bool gLayoutReady{false};
 
 bool permTable(uintptr_t type, unsigned o, uintptr_t &begin, size_t &count) {
   uintptr_t end = 0;
@@ -763,12 +765,15 @@ void calibrateLayout() {
     if (!found) return trace("EasyPlace layout: BlockType state map not found");
   }
   L.ok = true;
+  gLayoutReady.store(true, std::memory_order_release);
   trace("EasyPlace layout: perms +{:#x} data +{:#x} stateMap +{:#x} stateId +{:#x} stateHash +{:#x}", L.perms, L.data,
         L.stateMap, L.stateId, L.stateHash);
 }
 
 const StateLayout &layout() {
-  std::call_once(gLayoutOnce, calibrateLayout);
+  if (gLayoutReady.load(std::memory_order_acquire)) return gLayout;
+  std::lock_guard lock(gLayoutMu);
+  if (!gLayout.ok && gLookup && gRegistry && gStateByName) calibrateLayout();
   return gLayout;
 }
 
@@ -778,7 +783,14 @@ struct TagOut {  // non-trivial destructor: returned through x8 like the game's 
 };
 using StateToTagFn = TagOut (*)(void *state, int value);
 
-// BlockState* by name from the game's registry; nullptr when unknown. Server thread only.
+// Calls Tag's virtual deleting destructor (Itanium ABI vtable slot +8) after we finish reading it.
+void freeTag(uintptr_t tag, uintptr_t tvt) {
+  uintptr_t delFn = 0;
+  if (tag && tvt && readPtr(reinterpret_cast<void *>(tvt + 8), delFn) && delFn)
+    reinterpret_cast<void (*)(void *)>(delFn)(reinterpret_cast<void *>(tag));
+}
+
+// BlockState* by name from the game's registry; nullptr when unknown.
 void *stateByName(const std::string &key) {
   static std::map<std::string, void *> cache;
   static std::mutex mu;  // the render thread (textured hologram) and the server thread both ask
@@ -802,10 +814,15 @@ bool stringOrdinal(void *state, uint32_t count, const std::string &text, int &ou
   if (!readPtr(state, vt) || !vt || !readPtr(reinterpret_cast<void *>(vt + 0x10), fn) || !fn) return false;
   for (uint32_t i = 0; i < count && i < 64; ++i) {
     uintptr_t tag = untag(reinterpret_cast<StateToTagFn>(fn)(state, static_cast<int>(i)).p), tvt = 0, idFn = 0;
-    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn ||
-        reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag)) != 8)
+    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn) {
+      freeTag(tag, tvt);
       return false;
-    if (*reinterpret_cast<const std::string *>(tag + 8) == text) return (cache[{state, text}] = out = static_cast<int>(i)) >= 0;
+    }
+    const uint8_t id = reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag));
+    const bool match = id == 8 && *reinterpret_cast<const std::string *>(tag + 8) == text;
+    freeTag(tag, tvt);
+    if (id != 8) return false;
+    if (match) return (cache[{state, text}] = out = static_cast<int>(i)) >= 0;
   }
   cache[{state, text}] = -1;
   return false;
@@ -818,7 +835,8 @@ struct Permutation {
   std::string error;  // empty when raw is valid
 };
 
-Permutation permutationFor(void *block, uintptr_t type, const std::vector<OrientJob::Want> &wants, const std::string &unsupported) {
+Permutation permutationFor(void *block, uintptr_t type, std::string_view blockName,
+                           const std::vector<OrientJob::Want> &wants, const std::string &unsupported) {
   Permutation out;
   const StateLayout &L = layout();
   uint16_t data = 0;
@@ -842,26 +860,46 @@ Permutation permutationFor(void *block, uintptr_t type, const std::vector<Orient
     return out;
   }
   uint32_t index = data;
-  for (const auto &w : wants) {
-    void *state = stateByName(w.key);
+  size_t applied = 0;
+  std::string skipped;
+  const auto lookupState = [&](const std::string &key, void *&stateOut, StateDesc &descOut) {
+    void *st = stateByName(key);
     uint64_t id = 0;
+    if (!st || !safeRead(static_cast<char *>(st) + L.stateId, &id, 8) || !findState(type, id, descOut)) return false;
+    stateOut = st;
+    return true;
+  };
+  for (const auto &w : wants) {
+    void *state = nullptr;
     StateDesc d{};
-    if (!state || !safeRead(static_cast<char *>(state) + L.stateId, &id, 8) || !findState(type, id, d)) {
-      out.error = fmt::format("unknown state {}", w.key);
+    std::string key = w.key;
+    orient::StateValue sv{w.value, w.text, w.isText};
+    if (!lookupState(key, state, d)) {
+      std::string fbKey;
+      orient::StateValue fbVal;
+      if (orient::legacyFallback(blockName, key, sv, fbKey, fbVal) && lookupState(fbKey, state, d)) {
+        key = std::move(fbKey);
+        sv = std::move(fbVal);
+      } else {
+        skipped += (skipped.empty() ? "" : ",") + w.key;
+        continue;
+      }
+    }
+    int value = sv.i;
+    if (sv.isText && !stringOrdinal(state, d.count, sv.s, value)) {
+      out.error = fmt::format("unknown value {}={}", key, sv.s);
       return out;
     }
-    int value = w.value;
-    if (w.isText && !stringOrdinal(state, d.count, w.text, value)) {
-      out.error = fmt::format("unknown value {}={}", w.key, w.text);
+    if (!orient::packState(index, d.count, d.bits, d.end, d.mask, value)) {
+      out.error = fmt::format("{}={} out of range {}", key, value, d.count);
       return out;
     }
-    if (value < 0 || static_cast<uint32_t>(value) >= d.count) {
-      out.error = fmt::format("{}={} out of range {}", w.key, value, d.count);
-      return out;
-    }
-    index = (index & ~d.mask) | (static_cast<uint32_t>(value) << (d.end + 1 - d.bits));
+    ++applied;
   }
-  index &= 0xFFFF;
+  if (!wants.empty() && applied == 0) {
+    out.error = "unknown state " + skipped;
+    return out;
+  }
   uintptr_t wanted = 0, wantedType = 0;
   if (index >= count || !readPtr(reinterpret_cast<void *>(begin + index * 8), wanted) || !wanted ||
       !readPtr(reinterpret_cast<void *>(wanted + off::Block_blockType), wantedType) || wantedType != type ||
@@ -897,13 +935,22 @@ const StateValues &valuesOf(void *state, uint32_t count) {
   if (!readPtr(state, vt) || !vt || !readPtr(reinterpret_cast<void *>(vt + 0x10), fn) || !fn) return out;
   for (uint32_t i = 0; i < count && i < 64; ++i) {
     uintptr_t tag = untag(reinterpret_cast<StateToTagFn>(fn)(state, static_cast<int>(i)).p), tvt = 0, idFn = 0;
-    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn)
+    if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn) {
+      freeTag(tag, tvt);
       return out = {};
+    }
     const int id = reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag));
     if (i == 0) out.tagId = id;
-    if (id != out.tagId) return out = {};
-    if (id != 8) break;  // numbers: the ordinal is the value
+    if (id != out.tagId) {
+      freeTag(tag, tvt);
+      return out = {};
+    }
+    if (id != 8) {
+      freeTag(tag, tvt);
+      break;  // numbers: the ordinal is the value
+    }
     out.text.push_back(*reinterpret_cast<const std::string *>(tag + 8));
+    freeTag(tag, tvt);
   }
   if (out.tagId != 1 && out.tagId != 2 && out.tagId != 3 && out.tagId != 8) out = {};
   return out;
@@ -964,16 +1011,17 @@ int runOrient(void *serverPlayer, OrientJob &j) {
     trace("EasyPlace: orient {} {} -> {}{}", shortName(j.name), j.desc, status, note.empty() ? "" : " (" + note + ")");
     return 1;
   };
-  const Permutation perm = permutationFor(block, j.type, j.want, j.unsupported);
+  const Permutation perm = permutationFor(block, j.type, j.name, j.want, j.unsupported);
   if (!perm.error.empty()) return done("failed", perm.error);
   const uint32_t data = perm.data, index = perm.index;
   if (index == data) return done("ok", "already matches");
   if (j.verifyOnly) return done("unchanged", fmt::format("data {} wanted {}", data, index));
   // The chunk's palette stores Block pointers and finds entries by comparing them whole, tag byte included: setBlock gets
   // the pointer exactly as the game holds it, never the untagged copy used for our own comparisons.
+  // Compare tag presence rather than exact top byte so MTE-tagged heap allocations (different 4-bit tags) still pass.
   const uintptr_t wantedRaw = perm.raw;
-  if ((wantedRaw >> 56) != (reinterpret_cast<uintptr_t>(block) >> 56))
-    return done("failed", "permutation pointer does not carry the same tag as the placed block");
+  if (((wantedRaw >> 56) == 0) != ((reinterpret_cast<uintptr_t>(block) >> 56) == 0))
+    return done("failed", "permutation pointer does not carry a tag matching the placed block");
 
   uintptr_t vtable = 0, slot = 0;
   if (!gSetBlock || !gMakeCtx || !readPtr(source, vtable) || !vtable ||
@@ -1055,7 +1103,7 @@ const void *applyFacing(const void *result, void *actor, const BlockPos *pos) {
     const FacingJob job = std::move(j);
     gFacing.erase(gFacing.begin() + i);
     gFacingCount.store(static_cast<int>(gFacing.size()), std::memory_order_release);
-    const Permutation perm = permutationFor(const_cast<void *>(result), job.type, job.want, {});
+    const Permutation perm = permutationFor(const_cast<void *>(result), job.type, job.name, job.want, {});
     if (!perm.error.empty()) {
       facingLog(job, "failed(" + perm.error + ")");
       return result;
@@ -1064,8 +1112,8 @@ const void *applyFacing(const void *result, void *actor, const BlockPos *pos) {
       facingLog(job, "passthrough");
       return result;
     }
-    if ((perm.raw >> 56) != (reinterpret_cast<uintptr_t>(result) >> 56)) {
-      facingLog(job, "failed(permutation pointer does not carry the same tag as the game's block)");
+    if (((perm.raw >> 56) == 0) != ((reinterpret_cast<uintptr_t>(result) >> 56) == 0)) {
+      facingLog(job, "failed(permutation pointer does not carry a tag matching the game's block)");
       return result;
     }
     facingLog(job, "ok");
@@ -1117,14 +1165,17 @@ bool queueMove(const InventoryView &view, const Wanted &w) {
   return true;
 }
 
-// The default state of a block type: the pointer field whose Block points back at the type.
+// The default state of a block type: check the known 1.26.70 offset first, falling back to a scan.
 const void *defaultBlock(const void *type) {
-  for (unsigned o = 0; o < 0x400; o += 8) {
+  auto checkAt = [&](unsigned o) -> const void * {
     const void *p = nullptr, *back = nullptr;
-    if (!safeRead(static_cast<const char *>(type) + o, &p, 8) || !p) continue;
-    if (!safeRead(static_cast<const char *>(p) + off::Block_blockType, &back, 8)) continue;
-    if (untag(back) == untag(type)) return p;
-  }
+    if (!safeRead(static_cast<const char *>(type) + o, &p, 8) || !p) return nullptr;
+    if (!safeRead(static_cast<const char *>(p) + off::Block_blockType, &back, 8)) return nullptr;
+    return untag(back) == untag(type) ? p : nullptr;
+  };
+  if (const void *p = checkAt(off::BlockType_defaultState)) return p;
+  for (unsigned o = 0; o < 0x400; o += 8)
+    if (const void *p = checkAt(o)) return p;
   return nullptr;
 }
 
@@ -1322,8 +1373,8 @@ bool buildFacing(const Context &ctx, const Cell &cell, FacingJob &out) {
   for (size_t i = 0; i < bs.states.items.size() && i < bs.states.keys.size(); ++i) {
     const nbt::Tag &t = bs.states.items[i];
     const std::string &key = bs.states.keys[i];
-    // The comparator's mode is chosen with its facing: a block entity is never setBlock'd afterwards.
-    if (!orient::isDirectionKey(key) && key != "output_subtract_bit") continue;
+    // Comparator mode and repeater tick delay are chosen with facing at placement time.
+    if (!orient::isDirectionKey(key) && key != "output_subtract_bit" && key != "repeater_delay") continue;
     orient::StateValue v{static_cast<int>(t.i), t.s, t.type == nbt::Type::String};
     if (!v.isText && t.type != nbt::Type::Byte && t.type != nbt::Type::Short && t.type != nbt::Type::Int) continue;
     orient::transformState(bs.name, key, v, ctx.h.view.rotation, ctx.h.view.mirror);
@@ -1442,12 +1493,12 @@ void pasteOne(void *source, const Cell &cell) {
   uintptr_t raw = reinterpret_cast<uintptr_t>(base);
   OrientJob job{};
   fillWants(bs, gPaste.h.view, job);
-  if (const Permutation perm = permutationFor(base, untag(type), job.want, job.unsupported); perm.error.empty()) {
+  if (const Permutation perm = permutationFor(base, untag(type), bs.name, job.want, job.unsupported); perm.error.empty()) {
     raw = perm.raw;
   } else {
     if (++gPaste.stateErrors <= 20)
       trace("EasyPlace paste: {} {} -> default state ({})", shortName(bs.name), job.desc, perm.error);
-    if (const Permutation plain = permutationFor(base, untag(type), {}, {}); plain.error.empty()) raw = plain.raw;
+    if (const Permutation plain = permutationFor(base, untag(type), bs.name, {}, {}); plain.error.empty()) raw = plain.raw;
   }
   const BlockPos pos{cell[0], cell[1], cell[2]};
   if (reinterpret_cast<uintptr_t>(gGetBlock(source, pos)) == raw) {
@@ -1861,7 +1912,7 @@ const void *blockWithStates(const BlockState &bs, const View &view) {
   if (!base || bs.states.items.empty() || !gStateByName) return base;
   OrientJob job{};
   fillWants(bs, view, job);
-  const Permutation perm = permutationFor(base, untag(type), job.want, job.unsupported);
+  const Permutation perm = permutationFor(base, untag(type), bs.name, job.want, job.unsupported);
   if (!perm.error.empty()) {
     trace("EasyPlace: hologram {} {} -> default state ({})", shortName(bs.name), job.desc, perm.error);
     return base;

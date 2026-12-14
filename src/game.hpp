@@ -184,7 +184,12 @@ constexpr unsigned Level_vtGetHitResult = 0xA80; // vtable byte offset
 constexpr unsigned HitResult_rayStart = 0x0, HitResult_rayDir = 0xC;  // Vec3 each: the player's aim ray
 constexpr unsigned HitResult_type = 0x18, HitResult_face = 0x1C, HitResult_pos = 0x20, HitResult_hitPos = 0x2C;
 constexpr unsigned Block_blockType = 0x68;
+constexpr unsigned Block_data = 0x130;              // uint16 permutation index into BlockType::permutations (moved from 0x128 in 1.26.70)
+constexpr unsigned BlockType_stateMap = 0x1B0;      // std::map<uint64_t, StateDesc> root node (key +0x20, StateDesc +0x28)
 constexpr unsigned BlockType_permutations = 0x1E8;  // std::vector<Block*>, one per combination of block states
+constexpr unsigned BlockType_defaultState = 0x200;  // Block* default permutation (BlockType::getDefaultState)
+constexpr unsigned BlockState_id = 0x8;             // uint64 registry id keying BlockType_stateMap
+constexpr unsigned BlockState_hash = 0x18;          // HashedString name hash (first word of BlockState::mName)
 constexpr unsigned BlockSource_vtSetBlock = 0xF8;   // vtable byte offset
 constexpr unsigned PlayerInventory_selectedSlot = 0x10;
 constexpr unsigned PlayerInventory_container = 0xB8;  // selectSlot reads it for the slot count and getItem

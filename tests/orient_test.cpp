@@ -178,10 +178,82 @@ int main() {
   CHECK(orient::placementHook("minecraft:chest") == 1 && orient::placementHook("smoker") == 1);
   CHECK(orient::placementHook("minecraft:barrel") == 2);
   CHECK(orient::placementHook("minecraft:unpowered_comparator") == 1);
+  CHECK(orient::placementHook("minecraft:unpowered_repeater") == 1);
   CHECK(orient::placementHook("dropper") == 4 && orient::placementHook("minecraft:dispenser") == 4);
   CHECK(orient::placementHook("oak_wall_sign") == 0 && orient::placementHook("stone") == 0);
   CHECK(orient::isDirectionKey("cardinal_direction") && orient::isDirectionKey("minecraft:facing_direction"));
   CHECK(!orient::isDirectionKey("open_bit") && !orient::isDirectionKey("upper_block_bit"));
+
+  // Bedrock exact block names missed previously: minecraft:bed and minecraft:small_dripleaf_block
+  CHECK(num("minecraft:bed", "direction", 0, 1, false) == 1);     // south -> west
+  CHECK(num("minecraft:bed", "direction", 3, 0, true) == 1);      // east -> west
+  CHECK(text("minecraft:small_dripleaf_block", "minecraft:cardinal_direction", "north", 0, true) == "south");
+  CHECK(text("minecraft:small_dripleaf_block", "minecraft:cardinal_direction", "east", 0, true) == "east");
+
+  // Repeaters: cardinal_direction rotates/mirrors; repeater_delay (0..3 for 1..4 ticks) stays intact.
+  for (int delay = 0; delay < 4; ++delay) {
+    CHECK(num("minecraft:unpowered_repeater", "repeater_delay", delay, 1, false) == delay);
+    CHECK(num("minecraft:unpowered_repeater", "repeater_delay", delay, 2, true) == delay);
+  }
+  CHECK(text("minecraft:unpowered_repeater", "minecraft:cardinal_direction", "east", 1, false) == "south");
+  CHECK(text("minecraft:unpowered_repeater", "minecraft:cardinal_direction", "east", 0, true) == "west");
+  CHECK(text("minecraft:unpowered_repeater", "minecraft:cardinal_direction", "north", 0, true) == "north");
+  CHECK(text("minecraft:unpowered_repeater", "minecraft:cardinal_direction", "west", 3, true) == "north");
+
+  // Slabs: minecraft:vertical_half stays intact across all rotations and mirrors.
+  CHECK(text("minecraft:oak_slab", "minecraft:vertical_half", "top", 1, true) == "top");
+  CHECK(text("minecraft:oak_slab", "minecraft:vertical_half", "bottom", 3, false) == "bottom");
+
+  // Mirrored stairs, trapdoors, doors, and rails (all 4 directions / curves).
+  CHECK(num("minecraft:oak_stairs", "weirdo_direction", 1, 0, true) == 0);   // west -> east
+  CHECK(num("minecraft:oak_stairs", "weirdo_direction", 2, 0, true) == 2);   // south stays south
+  CHECK(num("minecraft:oak_stairs", "weirdo_direction", 0, 1, true) == 3);   // east -> mirror west -> rot+90 north
+  CHECK(num("minecraft:trapdoor", "direction", 1, 0, true) == 0);            // west -> east
+  CHECK(num("minecraft:trapdoor", "direction", 2, 0, true) == 2);            // south stays south
+  CHECK(num("minecraft:trapdoor", "open_bit", 1, 1, true) == 1);
+  CHECK(num("minecraft:trapdoor", "upside_down_bit", 1, 2, true) == 1);
+  CHECK(text("minecraft:spruce_door", "minecraft:cardinal_direction", "north", 0, true) == "south");
+  CHECK(text("minecraft:spruce_door", "minecraft:cardinal_direction", "west", 0, true) == "west");
+  CHECK(num("minecraft:rail", "rail_direction", 3, 0, true) == 2);   // ascending west -> east
+  CHECK(num("minecraft:rail", "rail_direction", 4, 0, true) == 4);   // ascending north stays north
+  CHECK(num("minecraft:rail", "rail_direction", 7, 0, true) == 6);   // SW -> SE
+  CHECK(num("minecraft:rail", "rail_direction", 8, 0, true) == 9);   // NW -> NE
+  CHECK(num("minecraft:rail", "rail_direction", 9, 0, true) == 8);   // NE -> NW
+
+  // Legacy Bedrock state fallback (old .mcstructure files -> 1.26 states).
+  {
+    std::string fk;
+    StateValue fv;
+    CHECK(orient::legacyFallback("minecraft:oak_slab", "top_slot_bit", {1, {}, false}, fk, fv) &&
+          fk == "minecraft:vertical_half" && fv.isText && fv.s == "top");
+    CHECK(orient::legacyFallback("minecraft:oak_slab", "top_slot_bit", {0, {}, false}, fk, fv) &&
+          fk == "minecraft:vertical_half" && fv.isText && fv.s == "bottom");
+    CHECK(orient::legacyFallback("minecraft:unpowered_repeater", "direction", {0, {}, false}, fk, fv) &&
+          fk == "minecraft:cardinal_direction" && fv.isText && fv.s == "south");
+    CHECK(orient::legacyFallback("minecraft:unpowered_repeater", "direction", {3, {}, false}, fk, fv) &&
+          fk == "minecraft:cardinal_direction" && fv.isText && fv.s == "east");
+    CHECK(orient::legacyFallback("minecraft:spruce_door", "direction", {0, {}, false}, fk, fv) &&
+          fk == "minecraft:cardinal_direction" && fv.isText && fv.s == "east");
+    CHECK(orient::legacyFallback("minecraft:observer", "facing_direction", {5, {}, false}, fk, fv) &&
+          fk == "minecraft:facing_direction" && fv.isText && fv.s == "east");
+    CHECK(orient::legacyFallback("minecraft:barrel", "minecraft:facing_direction", {0, "north", true}, fk, fv) &&
+          fk == "facing_direction" && !fv.isText && fv.i == 2);
+    CHECK(orient::legacyFallback("minecraft:unpowered_repeater", "cardinal_direction", {0, "west", true}, fk, fv) &&
+          fk == "minecraft:cardinal_direction" && fv.isText && fv.s == "west");
+    CHECK(!orient::legacyFallback("minecraft:oak_stairs", "stone_slab_type", {0, "oak", true}, fk, fv));
+  }
+
+  // Permutation bit packing (StateDesc: count, bits, end, mask).
+  {
+    uint32_t idx = 0;
+    // Oak stairs: weirdo_direction (count 4, bits 2, end 1, mask 0x3) + upside_down_bit (count 2, bits 1, end 2, mask 0x4)
+    CHECK(orient::packState(idx, 4, 2, 1, 0x3, 3) && idx == 3);
+    CHECK(orient::packState(idx, 2, 1, 2, 0x4, 1) && idx == 7);
+    CHECK(orient::packState(idx, 4, 2, 1, 0x3, 1) && idx == 5);
+    CHECK(!orient::packState(idx, 4, 2, 1, 0x3, 4));   // out of range
+    CHECK(!orient::packState(idx, 4, 2, 1, 0x3, -1));  // negative
+    CHECK(!orient::packState(idx, 4, 2, 1, 0x6, 1));   // bad mask
+  }
 
   std::printf(failures ? "%d failure(s)\n" : "all tests passed\n", failures);
   return failures ? EXIT_FAILURE : EXIT_SUCCESS;
