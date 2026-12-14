@@ -1,4 +1,5 @@
 #include "library.hpp"
+#include "blockmap.hpp"
 #include "itemmap.hpp"
 #include "litematic.hpp"
 
@@ -185,6 +186,22 @@ void substituteBlock(Structure &s, const std::string &from, const BlockState &to
         next.states.items[k] = *old;
     entry = std::move(next);
   }
+}
+
+std::shared_ptr<const Structure> applySubstitutions(const std::shared_ptr<const Structure> &original,
+                                                    const std::vector<std::pair<std::string, std::string>> &subs) {
+  if (!original || subs.empty()) return original;
+  auto copy = std::make_shared<Structure>(*original);
+  const auto &blocks = BlockMap::bedrockBlocks();
+  for (const auto &[from, to] : subs) {
+    auto it = std::find_if(blocks.begin(), blocks.end(), [&](const BlockState &b) { return b.name == "minecraft:" + to; });
+    // A held item missing from the table (a newer block) is used with no states.
+    substituteBlock(*copy, from,
+                    it != blocks.end() ? *it
+                                       : BlockState{"minecraft:" + to, nbt::makeCompound(),
+                                                    blocks.empty() ? 0 : blocks.front().version});
+  }
+  return copy;
 }
 
 void unpowerBlocks(Structure &s) {

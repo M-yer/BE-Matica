@@ -8,8 +8,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace bematica {
@@ -55,6 +57,10 @@ std::vector<Material> materialProgress(const Structure &s, const std::array<int,
 // Every block named `from` (without "minecraft:") becomes `to`. States that `to` also has keep the old block's value,
 // so stairs stay turned the same way; the others come from `to`.
 void substituteBlock(Structure &s, const std::string &from, const BlockState &to);
+
+// Applies `subs` (from -> to, without "minecraft:") in order. Shares `original` without copying when `subs` is empty.
+std::shared_ptr<const Structure> applySubstitutions(const std::shared_ptr<const Structure> &original,
+                                                    const std::vector<std::pair<std::string, std::string>> &subs);
 
 // Powered repeaters, comparators, unlit torches and lit lamps become the form their item places (see itemmap::placedForm),
 // so they count, match the held item and get oriented like the rest. The comparator's lit bit is cleared with it.

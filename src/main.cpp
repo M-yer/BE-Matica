@@ -30,6 +30,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -183,8 +184,8 @@ public:
         [this] {
           // Runs on the game thread right after a placement; the settings page is updated from here too.
           std::lock_guard lock(mu_);
-          if (loadedName_.empty() || view_.layers != View::Layers::Single) return;
-          if (view_.layer + 1 >= loaded_.size[1]) {
+          if (loadedName_.empty() || !loaded_ || view_.layers != View::Layers::Single) return;
+          if (view_.layer + 1 >= loaded_->size[1]) {
             panel_.toast("Structure complete!");
             return;
           }
@@ -428,7 +429,7 @@ private:
         hologram::nudgeView(n.forward, n.right);
         return true;
       }
-    const int maxLayer = loadedName_.empty() ? 0 : loaded_.size[1] - 1;
+    const int maxLayer = loadedName_.empty() || !loaded_ ? 0 : loaded_->size[1] - 1;
     if (key == "rotate") {
       view_.rotation = (view_.rotation + 1) % 4;
     } else if (key == "mirror") {
@@ -531,7 +532,7 @@ private:
   }
 
   void syncLayerLocked() {
-    panel_.setLayer(view_.layer, loadedName_.empty() ? 0 : loaded_.size[1], view_.layers != View::Layers::All);
+    panel_.setLayer(view_.layer, loadedName_.empty() || !loaded_ ? 0 : loaded_->size[1], view_.layers != View::Layers::All);
     panel_.setState(hologramOn_, easyPlaceOn_, view_.mirror, locked_);
   }
 
@@ -707,7 +708,7 @@ private:
             status_ = "Could not save file: " + ec.message();
           } else {
             scanLocked();
-            loadLocked(name);
+            showLocked(name, std::move(probe));
           }
         }
       }
@@ -766,13 +767,13 @@ private:
 
   void showLocked(const std::string &name, Structure &&s, const View *view = nullptr,
                   const std::array<int, 3> *origin = nullptr) {
-    original_ = std::move(s);
-    unpowerBlocks(original_);
+    unpowerBlocks(s);
+    original_ = std::make_shared<const Structure>(std::move(s));
     loadedName_ = name;
     // Substitutions belong to one placement: only a restored placement (`view` given) keeps them.
     if (!view) subs_.clear();
     originalNames_.clear();
-    for (const auto &m : countMaterials(original_)) originalNames_.push_back(m.name);
+    for (const auto &m : countMaterials(*original_)) originalNames_.push_back(m.name);
     applySubsLocked();
     status_ = "Loaded " + name;
     panel_.setContent(name.substr(0, name.rfind('.')), unbuilt(materials_));
@@ -780,26 +781,17 @@ private:
     lastPct_ = -1;
     hologram::setView(view_);
     const bool keep = origin || (locked_ && haveOrigin_);
-    hologram::show(std::make_shared<const Structure>(loaded_), !keep);
+    hologram::show(loaded_, !keep);
     if (keep) hologram::setOrigin(origin ? *origin : origin_);
     saveSettingsLocked();
     syncLayerLocked();
-    ctx_->logger().info("BE-Matica: loaded {} ({})", name, sizeText(loaded_));
+    ctx_->logger().info("BE-Matica: loaded {} ({})", name, sizeText(*loaded_));
   }
 
-  // loaded_ = the structure as read, with every substitution applied in order (so a -> b then b -> c makes both c).
+  // loaded_ = the structure as read, with every substitution applied in order (shares original_ when none are active).
   void applySubsLocked() {
-    loaded_ = original_;
-    const auto &blocks = BlockMap::bedrockBlocks();
-    for (const auto &[from, to] : subs_) {
-      auto it = std::find_if(blocks.begin(), blocks.end(), [&](const BlockState &b) { return b.name == "minecraft:" + to; });
-      // A held item missing from the table (a newer block) is used with no states.
-      substituteBlock(loaded_, from,
-                      it != blocks.end() ? *it
-                                         : BlockState{"minecraft:" + to, nbt::makeCompound(),
-                                                      blocks.empty() ? 0 : blocks.front().version});
-    }
-    materials_ = countMaterials(loaded_);
+    loaded_ = applySubstitutions(original_, subs_);
+    materials_ = loaded_ ? countMaterials(*loaded_) : std::vector<Material>{};
     for (auto &m : materials_) m.was = wasLocked(m.name);
   }
 
@@ -808,7 +800,7 @@ private:
     applySubsLocked();
     panel_.setContent(loadedName_.substr(0, loadedName_.rfind('.')), unbuilt(materials_));
     lastPct_ = -1;
-    hologram::show(std::make_shared<const Structure>(loaded_), false);
+    hologram::show(loaded_, false);
     saveSettingsLocked();
     publishLocked();
   }
@@ -833,8 +825,8 @@ private:
 
   // The panel's block list with how much is missing in the world and in the player's inventory, for its scope.
   void refreshMaterialsLocked() {
-    if (loadedName_.empty()) return;
-    auto mats = materialProgress(loaded_, origin_, view_, scopeVisible_, hologram::placedCells(),
+    if (loadedName_.empty() || !loaded_) return;
+    auto mats = materialProgress(*loaded_, origin_, view_, scopeVisible_, hologram::placedCells(),
                                  haveInventory_ ? &inventory_ : nullptr);
     for (auto &m : mats) m.was = wasLocked(m.name);
     panel_.setMaterials(std::move(mats));
@@ -1186,7 +1178,8 @@ private:
       size_t total = 0;
       for (const auto &m : materials_) total += m.count;
       schema.node(N{.id = "materials", .category = "materials",
-                    .title = loadedName_ + "  (" + sizeText(loaded_) + ", " + std::to_string(total) + " blocks)",
+                    .title = loadedName_ + "  (" + (loaded_ ? sizeText(*loaded_) : "0 x 0 x 0") + ", " +
+                             std::to_string(total) + " blocks)",
                     .section = "Materials", .type = T::Info});
       // One row per block: the launcher caps a single description at 1024 characters, and it stays under
       // its 512-node limit with room for the controls above.
@@ -1234,7 +1227,7 @@ private:
     schema.node(std::move(layers));
     schema.node(N{.id = "layer", .key = "layer", .category = "place", .title = "Layer", .section = "Layers",
                   .type = T::SliderInt, .defaultValue = "1", .currentValue = std::to_string(view_.layer + 1),
-                  .hasCurrentValue = true, .minValue = "1", .maxValue = std::to_string(loaded_.size[1]),
+                  .hasCurrentValue = true, .minValue = "1", .maxValue = std::to_string(loaded_ ? loaded_->size[1] : 1),
                   .step = "1"});
     schema.node(N{.id = "layer_up", .key = "layer_up", .category = "place", .title = "Layer up",
                   .section = "Layers", .type = T::Button});
@@ -1372,8 +1365,8 @@ private:
   std::vector<fs::path> paths_;
   std::string schemaJson_;  // the last settings page, also the source of the Ore UI menu  // where each of files_ was found (same order)
   std::string status_;
-  Structure original_;  // the structure as read from its file
-  Structure loaded_;    // original_ with the substitutions applied: what the hologram and Easy Place use
+  std::shared_ptr<const Structure> original_;  // the structure as read from its file
+  std::shared_ptr<const Structure> loaded_;    // original_ (shared when subs_ is empty) or substituted copy for hologram/Easy Place
   std::vector<std::pair<std::string, std::string>> subs_;  // block -> replacement, without "minecraft:", in order
   std::vector<std::string> originalNames_;  // block names in original_, for "Substituted for ..."
   std::string loadedName_;

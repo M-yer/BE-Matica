@@ -48,6 +48,16 @@ int main() {
   assert(bematica::loadStructureFile(bigFile, loaded, err, 1u << 20));
   assert(loaded.volume() == big.volume());
 
+  // Structure sharing: no-op substitutions share the original shared_ptr without copying.
+  auto origPtr = std::make_shared<const bematica::Structure>(big);
+  auto samePtr = bematica::applySubstitutions(origPtr, {});
+  assert(samePtr.get() == origPtr.get());
+  assert(origPtr.use_count() == 2);
+  auto subPtr = bematica::applySubstitutions(origPtr, {{"stone", "cobblestone"}});
+  assert(subPtr.get() != origPtr.get());
+  assert(origPtr->palette[0].name == "minecraft:stone");
+  assert(subPtr->palette[0].name == "minecraft:cobblestone");
+
   fs::remove_all(root);
   std::puts("Library tests passed");
 }
