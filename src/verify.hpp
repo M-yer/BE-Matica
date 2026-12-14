@@ -1,11 +1,13 @@
 #pragma once
 
+#include "mcstructure.hpp"
 #include "mesh.hpp"
 
 #include <array>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 // Build verifier, game-free: how one cell of the world compares with the structure, running totals, the
@@ -29,6 +31,15 @@ struct Counts {
 
 // `worldClear`: air or something a placement replaces. `sameState` only matters when `sameType`.
 Cell classify(bool wantsBlock, bool worldClear, bool sameType, bool sameState);
+
+// True for dynamic / runtime / auto-connected Bedrock state keys (door open_bit, redstone_signal, powered_bit,
+// leaf persistent_bit/update_bit, crop age/growth, wall connections...) that should not trigger WrongState markers.
+bool isDynamicStateKey(std::string_view key);
+// True when `expected.states` contains at least one non-dynamic state worth checking against the world.
+bool hasStaticStates(const BlockState &expected);
+// Compares `expected.states` (transformed by `view` via orient::transformState) against `actualStates` read from the
+// world block. Ignores dynamic state keys and any key missing from `actualStates` (never false-positives on fallback).
+bool statesMatch(const BlockState &expected, const View &view, const nbt::Tag &actualStates);
 
 // Walks cells 0..n-1 forever, a bounded batch per call, and keeps each cell's last result and the totals.
 class Scanner {

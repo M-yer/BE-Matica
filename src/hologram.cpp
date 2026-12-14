@@ -398,9 +398,41 @@ size_t countWanted(const Structure &s, const View &view) {
 verify::Scanner gScan;
 std::array<int, 3> gScanOrigin{}, gScanSize{};
 View gScanView;
-std::unordered_map<int32_t, const void *> gExpected;   // palette index -> the Block with the structure's states, null = unknown
 std::vector<uintptr_t> gPaletteTypes;                  // palette index -> untagged BlockType* (avoids string hash per cell)
+std::vector<uint8_t> gPaletteHasStatic;                // palette index -> hasStaticStates(s.palette[k])
 std::unordered_map<uintptr_t, uintptr_t> gBlockTypes;  // untagged Block* -> untagged BlockType* (avoids process_vm_readv per cell)
+std::unordered_map<uintptr_t, nbt::Tag> gWorldStates;  // untagged Block* -> decoded states via easyplace::statesOf
+struct StateMatchKey {
+  int32_t palette;
+  uintptr_t block;
+  bool operator==(const StateMatchKey &) const = default;
+};
+struct StateMatchHash {
+  size_t operator()(const StateMatchKey &k) const {
+    return std::hash<uint64_t>()(static_cast<uint64_t>(static_cast<uint32_t>(k.palette)) * 0x9E3779B97F4A7C15ULL ^ k.block);
+  }
+};
+std::unordered_map<StateMatchKey, bool, StateMatchHash> gStateMatch;
+
+// Compares only the structure's non-dynamic states against the world Block's decoded states (avoids false WrongState
+// markers on dynamic states like door open_bit / redstone_signal and when blockWithStates falls back to default state).
+bool sameStaticState(int32_t want, const BlockState &bs, const void *block) {
+  const uintptr_t key = untag(block);
+  if (!key) return true;
+  if (const auto it = gStateMatch.find({want, key}); it != gStateMatch.end()) return it->second;
+  const nbt::Tag *actual = nullptr;
+  if (const auto it = gWorldStates.find(key); it != gWorldStates.end()) {
+    actual = &it->second;
+  } else {
+    nbt::Tag decoded = nbt::makeCompound();
+    if (!easyplace::statesOf(block, decoded)) return true;  // layout not ready yet: do not cache or false-positive
+    if (gWorldStates.size() < 4096) actual = &gWorldStates.emplace(key, std::move(decoded)).first->second;
+    else return verify::statesMatch(bs, gScanView, decoded);
+  }
+  const bool match = verify::statesMatch(bs, gScanView, *actual);
+  if (gStateMatch.size() < 16384) gStateMatch.emplace(StateMatchKey{want, key}, match);
+  return match;
+}
 
 uintptr_t blockTypeCached(const void *block) {
   const uintptr_t key = untag(block);
@@ -434,11 +466,9 @@ verify::Cell cellState(void *source, const Structure &s, std::array<int, 3> worl
   const bool sameType = family == wantType;
   bool sameState = true;
   // Powered forms were folded onto the placed one, so their states differ by design.
-  if (sameType && family == worldType && !bs.states.items.empty()) {
-    auto [it, fresh] = gExpected.try_emplace(want, nullptr);
-    if (fresh) it->second = easyplace::blockWithStates(bs, gScanView);
-    sameState = !it->second || untag(it->second) == untag(block);
-  }
+  const bool checkStatic =
+      static_cast<size_t>(want) < gPaletteHasStatic.size() ? gPaletteHasStatic[want] != 0 : verify::hasStaticStates(bs);
+  if (sameType && family == worldType && checkStatic) sameState = sameStaticState(want, bs, block);
   return verify::classify(true, !sameType && clearType(worldType), sameType, sameState);
 }
 
@@ -467,10 +497,15 @@ void refreshPlaced(const char *levelRenderer, const Structure &s) {
     const auto size = viewSize(s, view);
     gScan.reset(static_cast<size_t>(size[0]) * size[1] * size[2]);
     gScanOrigin = origin, gScanSize = size, gScanView = view;
-    gExpected.clear();
     gBlockTypes.clear();
+    gWorldStates.clear();
+    gStateMatch.clear();
     gPaletteTypes.resize(s.palette.size());
-    for (size_t k = 0; k < s.palette.size(); ++k) gPaletteTypes[k] = typeOf(s.palette[k].name);
+    gPaletteHasStatic.resize(s.palette.size());
+    for (size_t k = 0; k < s.palette.size(); ++k) {
+      gPaletteTypes[k] = typeOf(s.palette[k].name);
+      gPaletteHasStatic[k] = verify::hasStaticStates(s.palette[k]) ? 1 : 0;
+    }
     nextSweep = {};
     const size_t total = countWanted(s, view);
     std::lock_guard lock(gMu);
