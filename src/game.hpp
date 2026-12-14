@@ -94,8 +94,8 @@ constexpr const char *BlockLookupByName =
 constexpr const char *BlockChangeContext =
     "29 00 80 52 1F A1 00 39 09 91 00 39 69 00 80 52 09 19 00 B9 49 00 80 52 1F E1 00 39 09 21 00 39 00 21 00 B9 C0 03 "
     "5F D6";
-// BlockSource::setBlock(pos, block, flags, ActorBlockSyncMessage*, BlockChangeContext&): vtable slot 0xF8. The slot is
-// compared with this code's address before it is called.
+// BlockSource::setBlock(pos, block, flags, ActorBlockSyncMessage*, BlockChangeContext&): vtable slot 0x100 on 1.26.70
+// (shifted +8 from 0xF8 alongside getChunk 0x148->0x150). The slot is compared with this code's address before calling.
 constexpr const char *BlockSourceSetBlock =
     "FF 43 01 D1 FD 7B 02 A9 F5 1B 00 F9 F4 4F 04 A9 FD 83 00 91 55 D0 3B D5 E6 03 05 AA E5 03 04 AA A8 16 40 F9 A8 "
     "83 1F F8 FF FF 00 A9 E4 23 00 91 ? ? ? 94 F4 0B 40 F9 F3 03 00 2A";
@@ -196,7 +196,7 @@ constexpr unsigned BlockType_permutations = 0x1E8;  // std::vector<Block*>, one 
 constexpr unsigned BlockType_defaultState = 0x200;  // Block* default permutation (BlockType::getDefaultState)
 constexpr unsigned BlockState_id = 0x8;             // uint64 registry id keying BlockType_stateMap
 constexpr unsigned BlockState_hash = 0x18;          // HashedString name hash (first word of BlockState::mName)
-constexpr unsigned BlockSource_vtSetBlock = 0xF8;   // vtable byte offset
+constexpr unsigned BlockSource_vtSetBlock = 0x100;  // vtable byte offset (shifted +8 from 0xF8 in 1.26.70)
 constexpr unsigned PlayerInventory_selectedSlot = 0x10;
 constexpr unsigned PlayerInventory_container = 0xB8;  // selectSlot reads it for the slot count and getItem
 constexpr unsigned Container_vtGetItem = 0x40;  // vtable byte offset: ItemStack* getItem(int slot)

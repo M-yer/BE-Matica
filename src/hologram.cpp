@@ -294,9 +294,10 @@ bool safeRead(const void *src, void *dst, size_t n) {
 }
 
 // On 1.26.70.3 BlockSource's vtable shifted +8: getBlock is at slot 0x10 (shared by BlockSource and its subclass),
-// and setBlock moved from 0xF8 to 0x100. Matching getBlock at 0x10 works on both BlockSource vtables and even when
-// optional BlockSourceSetBlock isn't resolved; setBlock at 0x100 / off::BlockSource_vtSetBlock stays as fallback.
-VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSourceGet{0x10}, gSource{0x100};
+// and setBlock moved from 0xF8 to 0x100 (off::BlockSource_vtSetBlock). Matching getBlock at 0x10 works on both
+// BlockSource vtables and even when optional BlockSourceSetBlock isn't resolved; setBlock at 0x100 / legacy 0xF8 stay
+// as fallbacks.
+VirtualIdentity gLevel{off::Level_vtGetHitResult}, gSourceGet{0x10}, gSource{off::BlockSource_vtSetBlock};
 
 bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType, BlockPos &hitPos) {
   static int levelField = -1;
@@ -337,7 +338,7 @@ void *blockSource(const char *levelRenderer) {
   static game::Retry retry(250, 4000);
   const int64_t now = game::steadyMs();
   if (!retry.due(now)) return nullptr;
-  static VirtualIdentity legacySource{off::BlockSource_vtSetBlock};
+  static VirtualIdentity legacySource{0xF8};
   legacySource.function = gSource.function;
   for (const VirtualIdentity *id : {&gSourceGet, &gSource, &legacySource}) {
     if (!id->function) continue;
