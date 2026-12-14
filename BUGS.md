@@ -1,0 +1,160 @@
+# BE-Matica Bug Triage (`night/discord-bugs`)
+
+Triaged on 2026-12-14 against branch `night/discord-bugs` (`HEAD` = `d988af6`, includes `f6cd306` and `a12723d`).
+Sources collected:
+1. `progress.md` and `BRIEF-NIGHT.md` (Discord bug reports + investigation findings).
+2. Public bug reports on `https://projects.1mayer.com` (BE-Matica category: `/reports/1`–`/reports/4`, read-only).
+3. KB open items: `Minecraft Modding knowledge/07-Open-Items.md` and `13-Mods-Tracker.md`.
+
+All 41 signatures in `src/game.hpp` were verified via `sigscan.py` against `../levi-litematica/re/mcpe-1.26.70.3/libminecraftpe.so`: **41/41 match exactly once**.
+
+Status legend:
+- `open` — root cause still present in `night/discord-bugs`, needs fix.
+- `partial` — partial fix committed, additional root-cause/gap found during triage; needs further fix + verification.
+- `fix-untested` — fix already committed on `night/discord-bugs` (or earlier branch merged in), awaiting phone verification.
+- `fixed` / `closed` / `obsolete` — already resolved in current codebase (listed for completeness; `group` = `-`).
+
+---
+
+## Open & Unverified Bugs
+
+| ID | group | source | symptom | status | fix commit | how verified |
+|---|---|---|---|---|---|---|
+| BUG-01 | A | `projects.1mayer.com/reports/1`, `BRIEF-NIGHT.md #1`, `progress.md` (12-13) | Control panel ignores taps and passes taps through to the game (local & multiplayer; Hitman noted the square icon still closes the panel). | partial | `a12723d`, `f6cd306` (version-mismatch case only) | `a12723d`/`f6cd306` fixed `!inWorld()` when hologram hook is not installed (MC 1.26.66) and added version toast, **but unproven if reporter was on 1.26.70** (where `inWorld()` staleness, HUD surface vs touch coordinate scaling, or `Control::value` raw `const char*` into `materials_`/`results_` could still fail). Needs touch-path audit, host touch hit-test regression test, and **Phone Check P1**. |
+| BUG-02 | A | `projects.1mayer.com/reports/2`, `BRIEF-NIGHT.md #2`, `progress.md` (12-13) | "Move hologram to me" option disappeared in local & multiplayer. | fix-untested | `a12723d`, `f6cd306` | `a12723d` added a `"Here"` button in the center of the Move D-pad (`materials_panel.cpp:464`) with toast (`main.cpp:362`); `f6cd306` shows version message when `!hologramOk_` hides settings placement nodes. Needs layout check (fit in Ore UI / Minecraft / Flat) and **Phone Check P2**. |
+| BUG-03a | B | `projects.1mayer.com/reports/3`, `BRIEF-NIGHT.md #3`, `progress.md` (12-13) | FPS drops below 10 on servers (Amyrul) — **hologram render/scan/lookup path**. | partial | `a12723d` (lookup backoff + rebuild cap) | `tests/identity_test.cpp` verifies 6 lookup tries/min vs ~3600; mesh rebuild capped to 10% budget. Remaining hotspots in `hologram.cpp`: `drawQuads`/`drawLines` submits up to ~390 Tessellator batches/frame (`kMaxQuads=200000 / 512`) + per-block `blockLines`. Needs profiling/capping, host benchmark test, and **Phone Check P3**. |
+| BUG-03b | A | `projects.1mayer.com/reports/3`, `BRIEF-NIGHT.md #3`, `progress.md` (12-13) | FPS drops below 10 on servers (Amyrul) — **render-thread material-list recompute**. | open | — | Found in triage: `main.cpp:837-843` (`refreshMaterialsLocked()`) runs **on the render thread** from `setProgressListener` (4×/s) and `setInventoryListener` (1×/s), copies the entire `gPlaced` hash set (`hologram::placedCells()`), walks every cell of `loaded_` (`library.cpp:99` `materialProgress`), and redraws the panel under `mu_`. On large builds this stalls the render thread repeatedly. Needs off-render-thread or incremental update + host benchmark test + **Phone Check P3**. |
+| BUG-04 | A | `projects.1mayer.com/reports/4`, `BRIEF-NIGHT.md #4`, `progress.md` (12-13), `07-Open-Items.md` | Schematic hits file size limit (old 30 MB cap), or 500 MB cap risks Android OOM kill on low-end phones. | partial | `f2f5960`, `a12723d` | Cap raised to 500 MB (`library.cpp:52`) with `size > availableMemory() / 3` check on **disk file size**. Remaining gap: compressed `.litematic` files can pass the file-size check while inflating (`gzip.cpp`) or allocating `kMaxVolume = 1<<26` (~536 MB per `Structure`, ×2–3 copies) and OOM-killing Android. Needs decoded-size/volume memory guard, host test, and **Phone Check P4**. |
+| BUG-05 | A | `07-Open-Items.md` (L10) | Hologram keeps duplicate copies of the loaded `Structure` (~4 MB+ wasted per structure; 2–3× RAM). | open | — | Confirmed in `main.cpp:771, 785, 794, 813`: keeps `original_`, copies to `loaded_`, and copies `loaded_` again into `std::make_shared<const Structure>(loaded_)` for `hologram::show`. Share `shared_ptr<const Structure>` and skip `loaded_` copy when `subs_.empty()`. Host test + build check. |
+| BUG-06 | A | `progress.md` (L39–75) | Compiler warnings `-Wmissing-field-initializers` on `Material::was` in `src/library.cpp:89`. | open | — | Confirmed at `src/library.cpp:89`: `out.push_back({std::move(name), perEntry[k]})` omits trailing `Material` fields, emitting 7 warnings during `scripts/test.sh`. Fix initializer and verify 0 warnings in `scripts/test.sh`. |
+| BUG-07 | A | `progress.md` (L24, L34) | Map art staircase height budget hardcoded to old 32 MiB limit (`mapart.cpp:134`); phone picker/alignment/color fidelity untested. | open | — | Confirmed at `src/mapart.cpp:134`. Review/align cap with available-memory policy (keep fast default or scale safely), verify `mapart_test`, and run **Phone Check P10**. |
+| BUG-08 | A | `07-Open-Items.md` (L176) | Any settings toggle turns itself back off; Minecraft-style panel "not working" (v0.1.3-beta.4 tester report). | open | — | Confirmed suspicious paths in `main.cpp:258, 283–392`: (1) strict bool parse (`value == "true" \|\| value == "1"` misses `"True"`/`"on"`/`"yes"`); (2) toggles `panelstyle`, `easyplace`, `printer`, `printer_servers`, `autoselect`, `airplace` `return;` without `publishLocked()`, leaving `schemaJson_` / Ore UI stale; (3) `publishing_` only blocks synchronous echoes, not async launcher echoes. Fix parsing + state sync + `oreui_test` + **Phone Check P5**. |
+| BUG-09 | A | `07-Open-Items.md` (L178) | No on-device log file exists; testers without USB/adb cannot send diagnostic logs. | open | — | Confirmed: logs only go to `pl::log::Logger` / `__android_log_print`. Add rolling/capped log file next to `settings.txt` (without touching game memory on other threads), host test, and **Phone Check P5**. |
+| BUG-10 | A | `07-Open-Items.md` (L134, L136–137), `progress.md` (L177–181) | Blocks list count breakdown (`5134 = 2 [shulker] + 26s + 14`) may overflow/squeeze narrow rows; Ore UI / Minecraft / Flat panel styles & APK font path (`default8.png` / `Mojangles.ttf`) untested on phone. | open | `44d736e`, `1967083`, `a5bf5f5` | Host preview renders (`scripts/preview.sh`), but not yet checked for narrow-width clipping or verified on a real device APK (`Mojangles.ttf`, degree glyph, style switching + restart persistence). Audit `materials_panel.cpp` text fitting + **Phone Check P6**. |
+| BUG-11 | A | `progress.md` (L182) | `panel_preview`'s `_sub` tap finds no control, so `substitute*.png` renders the block list instead of the Substitute view. | open | — | Root cause confirmed in triage: `materials_panel.cpp:575` shows 3 rows (`itemH_ * 3`), while `tools/panel_preview.cpp:263` taps row index 3 (`spruce_stairs`, scrolled off-screen). Fix `tools/panel_preview.cpp` (pick a visible row or scroll first) and verify `scripts/preview.sh` emits no `WARN: no control _sub`. |
+| BUG-12 | A | `07-Open-Items.md` (L125, L127) | Floating circular SVG cube badge (`icons::badge`) and in-panel substitution (search, Held block, Undo, persistence) never verified on phone. | fix-untested | `3f9c305`, `c302741`, `4662db7`+ | Host preview verified only. Needs **Phone Check P6**. |
+| BUG-13 | B | `07-Open-Items.md` (L109) | Mod compatibility conflict: if Connected Outlines 1.6.3 or BedrockTools loads first and hooks `Tessellator::vertex`/`begin`/`color`/`RenderMeshImmediately`/`BlockSource::getBlock`, the whole hologram fails (`"game function not found: TessellatorVertex"`). | open | — | Confirmed: `hologram.cpp:1021–1040` only has a tail fallback for `RenderLevel`, and `textured.cpp:419–428` has no fallback at all (unlike `easyplace.cpp:1740–1749` which retries with first 16 bytes masked). Add masked-prologue fallback to `hologram.cpp` and `textured.cpp` (verify every masked sig matches uniquely on `mcpe-1.26.70.3/libminecraftpe.so`) + host test. |
+| BUG-14 | B | `progress.md` (L104–111, L126) | Build verifier `WrongState` false positives on blocks with dynamic/non-orientation states (doors `open_bit`, redstone power, levers, chests) or when `blockWithStates` falls back to default state. (X-ray no-depth markers also unimplemented; needs RE.) | open | — | Confirmed at `hologram.cpp:341–345`: compares full `Block*` permutation pointer (`untag(it->second) == untag(block)`), and `blockWithStates()` returns default `Block*` on error instead of `nullptr` so fallback causes false yellow markers. Fix fallback signalling + compare only structure-specified/orientation states, add `tests/verify_test.cpp` cases, and run **Phone Check P8**. |
+| BUG-15 | B | `progress.md` (L16), `07-Open-Items.md` (L18–19, L125) | Textured hologram uses hardcoded 1.26.60.4 BL offsets (`0x40, 0x68, 0x8c, 0x94, 0x9c` inside `gRenderMesh + 0x4e4`) in `textured.cpp:447–460`, unverified `ItemInHandRenderer` material offsets (`0x58..0xE8`) on 1.26.70.3, and previously had stale atlas cache issues. | open | — | Confirmed at `src/textured.cpp:438–463`: `blAt()` reads 1.26.60.4 offsets even though `game.hpp` already has unique 1.26.70.3 signatures for `TessellatorEnd`, `MeshRender`, `MeshDtor`. Verify `gRenderMesh + 0x4e4`, BL targets, and `ItemInHandRenderer` offsets on `mcpe-1.26.70.3/libminecraftpe.so`, check `atlas.cpp` cache invalidation (`kCacheFormat=3`), run `texture_test`, and run **Phone Check P9**. |
+| BUG-16 | B | `progress.md` (L157–174) | Capture chunk-loaded vtable slot (`chunkSlotOf`, was `0x148` on 1.26.66.1), `ItemStack_count` (`0x22` in `game_capture.hpp`), and `LocalPlayer` lookup (`Have ?` in Blocks tab) unverified on 1.26.70.3. | open | — | Needs static verification of `BlockSource::getBlock` `getChunk` slot and `ItemStack_count` on `mcpe-1.26.70.3/libminecraftpe.so`, plus `capture_test` and **Phone Check P11**. |
+| BUG-17 | C | `07-Open-Items.md` (L73, L129–132, L145, L149, L163–168, L175) | Stairs, slabs, trapdoors, and redstone repeaters (incl. tick delay 1–4) placed with wrong/default orientation on 1.26 (both Easy Place and Paste; persisted in v0.1.3-beta.4 despite `calibrateLayout()`). | open | — | Confirmed suspects in `easyplace.cpp:708–812, 890–910`: `stringOrdinal`/`valuesOf` hardcode `BlockState::toTag` vtable slot `0x10`, `Tag::getId` vtable slot `0x30`, and `StringTag` `std::string` at `+8` (unverified on 1.26.70.3); also verify `BlockType`/`BlockState` layout on `1.26.70.3/libminecraftpe.so` and `orient.hpp` transforms for mirrored stairs/doors/rails & repeaters (`repeater_delay`, `cardinal_direction`). Add `orient_test` cases and run **Phone Check P7**. |
+| BUG-18 | C | `07-Open-Items.md` (L160) | Paste structure places all blocks and clears ghosts, but panel progress stays at `"0% built"` afterward. | open | — | Confirmed race in `easyplace.cpp:1464–1503`: `pasteOne()` calls `hologram::checkPlaced()` from the server thread immediately after `setBlock`, before the client `BlockSource` receives the server block update, so immediate `pending` checks can read air and finish without forcing a rescan. Ensure paste completion triggers a rescan/recheck on the client side + host test + **Phone Check P7**. |
+| BUG-19 | C | `07-Open-Items.md` (L77, L81–82, L101) | Door creative-inject fails even with `ItemStackFromName` (empty stack); smoker native-facing logged `"placement never reached the server"` once; `setItemOf()` checks a hardcoded 16-byte ARM64 thunk (`easyplace.cpp:562`). | open | — | Verify `ItemStackFromName` calling convention/args and `InventorySetItem` thunk bytes on `mcpe-1.26.70.3/libminecraftpe.so`, check `itemmap.hpp` door/sign entries and `PlacementBase` smoker facing job timing, add `itemmap_test` cases, and run **Phone Check P7**. |
+| BUG-20 | C | `progress.md` (L16–17), `07-Open-Items.md` (L99, L107–108) | 1.26.70.3 `Level`/`Dimension`/`PlayerInventory` identity sigs and `ServerPlayerTick` slot target unverified on device; Offhand 1.0.3 detour coexistence untested; BedrockTools 1.5.10 delays server inventory sync by 16s+ (external mod conflict). | open | — | Verify identity sig targets & `ServerPlayerTick` vtable slot statically on `mcpe-1.26.70.3/libminecraftpe.so`, document BedrockTools 1.5.10 conflict cleanly, and run **Phone Check P7**. |
+| BUG-21 | C | `07-Open-Items.md` (L100) | Server/Realms support: host-only Easy Place helpers (creative-inject, inventory-move, orient `setBlock`, native-facing server placement, server-side auto-sneak) do not work on remote servers/Realms. | open | — | Architectural gap (in-process `ServerPlayer` absent on remote servers). Keep printer singleplayer/opt-in no-AC servers per rule; audit graceful degradation on servers (no crashes, no stuck jobs, clear feedback) and isolate any client-safe legit paths. Verify with **Phone Check P3 & P7**. |
+
+---
+
+## Already Fixed / Closed / Obsolete Items (from Sources 1–3)
+
+| ID | group | source | symptom | status | fix commit | how verified |
+|---|---|---|---|---|---|---|
+| BUG-F1 | - | `07-Open-Items.md` (L12) | Check `minecraft:grass_path` in converted output (Bedrock needs `dirt_path`). | fixed | pre-existing (`src/blockmap.cpp:43`) | Verified in `src/blockmap.cpp:43`: `if (name == "minecraft:grass_path") return "minecraft:dirt_path";`. |
+| BUG-F2 | - | `07-Open-Items.md` (L72) | Auto-pick silently stopped after ~1 min when `MoveJob` stayed posted forever. | fixed | `cce5ddf` | Verified in `src/easyplace.cpp:589–594`: drops stale `MoveJob` after 1 s and logs client/server mismatch. |
+| BUG-F3 | - | `07-Open-Items.md` (L55–62) | WAILA look-at card invisible for ghost blocks. | closed | — | Not a bug: launcher's `BE-Matica Look-at` module was toggled off; verified working on phone (2026-10-31). |
+| BUG-F4 | - | `07-Open-Items.md` (L129–132) | Live-circuit `powered_repeater` / `powered_comparator` / `unlit_redstone_torch` treated as wrong block. | fixed | `substitute` branch | Verified in `itemmap.hpp:16–21` (`kPoweredForms`), `main.cpp:772` (`unpowerBlocks`), `hologram.cpp:276` (`familyOf`). |
+| BUG-F5 | - | `07-Open-Items.md` (L86–90, L98) | Wall sign on barrel/chest opens container UI instead of placing. | fixed | `9c24aaa` | Auto-sneak via `useItemOn` hook + `MoveInputComponent` bit 0 verified on phone in v0.1.1 (re-check on 1.26.70.3 under BUG-20). |
+| BUG-F6 | - | `07-Open-Items.md` (L98, L104) | Easy Place fails (`game function not found: BaseUseItem`) when BedrockTools/Offhand loads first. | fixed | `d084d3d` | Verified in `src/easyplace.cpp:1740–1749` (16-byte masked fallback); hologram/textured gap tracked separately in BUG-13. |
+| BUG-F7 | - | `07-Open-Items.md` (L9) | Chest button visibility after loading a structure. | obsolete | `335d6ee` | Replaced by floating control panel and circular cube badge. |
+| BUG-F8 | - | `07-Open-Items.md` (L8) | Rename "Show blocks" → "Show controls" and add Bedrock-style UI theme. | fixed | `44d736e`, `1967083` | `BE-Matica Controls` + Ore UI / Minecraft / Flat panel styles implemented; phone check tracked in BUG-10. |
+| BUG-F9 | - | `07-Open-Items.md` (L79) | Breaking an already-built block didn't bring its ghost back. | fixed | `63da119` + `verify` | Continuous `verify::Scanner` sweep in `hologram.cpp:401–407` restores ghosts when blocks are broken. |
+| BUG-F10 | - | `07-Open-Items.md` (L66) | SIGSEGV crash ~7 s after barrel orient / creative-inject (2026-10-31). | fixed | `1f26923`–`a116b42` | Replaced unsafe barrel `setBlock` swap with `PlacementBarrel` native-facing hook; verified no crash on phone (2026-11-01). |
+
+---
+
+## Phone Verification Steps (for Bugs Requiring Device Testing)
+
+Do not guess or mark phone-only checks passed without executing these on the test phone (Infinix X670, MC 1.26.70.3, LeviLauncher 1.7.7) and reading `adb logcat -s BE-Matica`:
+
+- **P1 (BUG-01 — Panel taps on 1.26.70 & 1.26.66)**:
+  1. On MC 1.26.70.3, join a local world AND a multiplayer server. Open the control panel.
+  2. Tap every Move tab button (arrows, Here, Y up/down, Rotate, Mirror, Layer `<`/`>`/`All`, Hologram, Easy Place) and Blocks tab controls (Hide done, Whole build/Shown layers, row tick, `⋯` substitute, collapse, lock, gear, cube badge).
+  3. Confirm every tap activates the panel control and **zero** taps pass through to punch/place blocks or move the camera in-game.
+  4. On MC 1.26.66 (if available), confirm tapping any panel button shows the version toast naming MC 1.26.70 instead of silently falling through.
+- **P2 (BUG-02 — "Move hologram to me" / "Here")**:
+  1. In both local and multiplayer worlds, stand away from the hologram and tap `"Here"` in the center of the Move D-pad.
+  2. Confirm toast `"Hologram moved to you"` appears and the hologram corner moves to player feet.
+  3. Open LeviLauncher mod menu → BE-Matica → confirm `"Move hologram to me"` button is present and moves the hologram when unlocked (and toasts `"Placement is locked"` when locked).
+- **P3 (BUG-03a, BUG-03b, BUG-21 — Server FPS)**:
+  1. Join a multiplayer server with a large schematic (100k+ blocks). Record FPS with Show hologram OFF, then Show hologram ON (box mode), while walking and placing blocks.
+  2. Compare against v0.2.0-beta.1 baseline; confirm FPS stays playable (no <10 FPS drop, no periodic 250 ms/1 s hitches from material list refreshes or failed inventory lookups).
+  3. Confirm no crashes or stuck Easy Place jobs on a remote server.
+- **P4 (BUG-04 — Large schematic / OOM guard)**:
+  1. Load a >30 MB `.mcstructure` / `.litematic` schematic: confirm it loads cleanly without hitting the old 30 MB cap.
+  2. Attempt to load an oversized or highly compressed schematic exceeding available RAM budget: confirm clear error message is shown instead of Android killing the game.
+- **P5 (BUG-08, BUG-09 — Settings toggles & on-device log file)**:
+  1. Open BE-Matica settings (both LeviLauncher mod menu and Ore UI menu if LeviDDUI is loaded). Toggle every boolean setting (`hologram`, `textured`, `easyplace`, `airplace`, `autoselect`, `printer`, `outlines`, `fill`, `verify*`, `lookat`) and switch `Panel style` (`Ore UI` → `Minecraft` → `Flat` → `Ore UI`).
+  2. Close and reopen the menu, then restart Minecraft: confirm **no toggle flips itself back off** and every choice persists in `settings.txt`.
+  3. Confirm on-device log file is written next to `settings.txt` with startup, hook, and layout lines.
+- **P6 (BUG-10, BUG-12 — Panel skin, badge, Blocks list, substitution)**:
+  1. Inspect Move tab, Blocks tab (with 5000+ block counts showing shulker+stack breakdown), and toast across `Ore UI`, `Minecraft`, and `Flat` styles. Check readability, degree glyph `°`, active tab/button colors, and zero clipped/overlapping text.
+  2. Drag and tap the circular cube badge; verify panel hides/shows.
+  3. Tap `⋯` on a Blocks row, search with keyboard, pick a replacement, test `Held block` (swallows exactly one tap), test `Undo`, restart game, confirm substitution persists.
+- **P7 (BUG-17, BUG-18, BUG-19, BUG-20 — Orientation, repeater delay, paste progress, creative-inject, 1.26.70 hooks)**:
+  1. Join a local creative world. Check logcat for `EasyPlace fields`, `EasyPlace layout: perms ...`, and zero `-> default state` / `game function not found` errors.
+  2. Load a structure containing stairs (normal + upside-down), slabs (top + bottom), trapdoors (all facings + open), doors, wall signs on barrels, smokers/barrels/dispensers, and repeaters (delays 1–4) + comparators. Test rotated (`+90°`) and mirrored.
+  3. Test Easy Place on each block type (including door creative-inject and wall sign on barrel without manual sneak): confirm correct orientation, repeater delay, and zero container-open on barrel.
+  4. Tap `Paste structure`: confirm blocks place with correct orientations AND panel progress updates to ~100% built (not stuck at `0% built`).
+- **P8 (BUG-14 — Verifier markers & false positives)**:
+  1. Place a wrong block → red marker; wrong stair facing → yellow marker; extra block in structure air → magenta marker.
+  2. Build correct doors (open & closed), repeaters, redstone dust, levers, and chests: confirm **no false yellow `WrongState` markers**.
+- **P9 (BUG-15 — Textured hologram)**:
+  1. Enable `Real block textures (experimental)`. Check logcat for `Textured cached meshes available` and `Textured material entity_alphablend`.
+  2. Confirm ghost blocks render with proper textures, real orientations/states (not default), ghost opacity, and stable FPS; toggle off cleanly.
+- **P10 (BUG-07 — Map art)**:
+  1. Choose a picture in Settings → Map art, set 2×2 staircase, tap Create, load the generated `.mcstructure`, and inspect on a level-0 map (NW pixel aligned to map edge, staircase reference row 1 block north).
+- **P11 (BUG-16 — Capture & Blocks `Have` counts)**:
+  1. In a world, set Capture point 1 (`Use looked-at block`) and point 2 (`Use my position`); verify orange box + green/red corners, logcat `"Capture: chunk slot ..., loaded-chunk check works"`.
+  2. Capture a build with stairs/slabs/logs/doors and reload it: confirm states preserved; test partial selection outside render distance (`Move closer`, no file saved).
+  3. Open Blocks tab and confirm `Have N` matches real inventory stack counts (not `Have ?` and not wrong stack counts).
+
+---
+
+## File List Per Group
+
+Assigned so all `.cpp` files are **completely disjoint** across Groups A, B, and C to allow conflict-free parallel work.
+
+### Group A — UI, Control Panel, Settings, Skins, File/Memory Loaders & Preview
+**Bugs**: `BUG-01`, `BUG-02`, `BUG-03b`, `BUG-04`, `BUG-05`, `BUG-06`, `BUG-07`, `BUG-08`, `BUG-09`, `BUG-10`, `BUG-11`, `BUG-12`
+**Files**:
+- `src/main.cpp`
+- `src/materials_panel.cpp`, `src/materials_panel.hpp`
+- `src/oreui.cpp`, `src/oreui.hpp`
+- `src/skin.cpp`, `src/skin.hpp`, `src/skin_core.cpp`, `src/skin_core.hpp`
+- `src/icons.cpp`, `src/icons.hpp`
+- `src/library.cpp`, `src/library.hpp`
+- `src/mcstructure.cpp`, `src/mcstructure.hpp`
+- `src/litematic.cpp`, `src/litematic.hpp`
+- `src/gzip.cpp`, `src/gzip.hpp`
+- `src/mapart.cpp`, `src/mapart.hpp`
+- `tools/panel_preview.cpp`
+- `tests/library_test.cpp`, `tests/mcstructure_test.cpp`, `tests/litematic_test.cpp`, `tests/mapart_test.cpp`, `tests/oreui_test.cpp`, `tests/skin_test.cpp` (plus new panel touch/memory host tests)
+
+### Group B — Hologram Renderer, Hook Fallbacks, Verifier, Textured Mode & Capture
+**Bugs**: `BUG-03a`, `BUG-13`, `BUG-14`, `BUG-15`, `BUG-16`
+**Files**:
+- `src/hologram.cpp`, `src/hologram.hpp`
+- `src/game_identity.hpp`
+- `src/mesh.cpp`, `src/mesh.hpp`
+- `src/verify.cpp`, `src/verify.hpp`
+- `src/textured.cpp`, `src/textured.hpp`
+- `src/atlas.cpp`, `src/atlas.hpp`
+- `src/texresolve.cpp`, `src/texresolve.hpp`
+- `src/glquads.cpp`, `src/glquads.hpp`
+- `src/capture.cpp`, `src/capture.hpp`
+- `src/game_capture.hpp`
+- `tests/identity_test.cpp`, `tests/verify_test.cpp`, `tests/texture_test.cpp`, `tests/capture_test.cpp`, `tests/glquads_test.cpp`
+
+### Group C — Easy Place, Block Orientation, Paste, Auto-Pick & Placement Hooks
+**Bugs**: `BUG-17`, `BUG-18`, `BUG-19`, `BUG-20`, `BUG-21`
+**Files**:
+- `src/easyplace.cpp`, `src/easyplace.hpp`
+- `src/orient.hpp`
+- `src/itemmap.hpp`
+- `src/game.hpp`
+- `tests/orient_test.cpp`, `tests/itemmap_test.cpp` (plus new easyplace/paste host tests)
+
+### Shared / Coordination Notes
+- `src/game.hpp` is owned by **Group C**; if **Group B** (`BUG-15`) needs `ItemInHandRenderer_*` offset edits in `src/game.hpp`, coordinate that single block or place textured-only offsets in `src/textured.cpp` / a small follow-up commit.
+- `src/hologram.hpp` is owned by **Group B**; if **Group C** (`BUG-18`) needs a `hologram::requestRescan()` declaration, keep the interface 1 line and coordinate on merge (or call `checkPlaced` / existing API).
+- `scripts/test.sh` is shared only if a group registers a new host test binary (trivial 1-line addition per group).
