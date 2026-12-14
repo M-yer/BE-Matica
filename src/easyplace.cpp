@@ -465,11 +465,14 @@ bool stackHasItem(const void *stack) {
 }
 
 // What places a block: normally its own block item (found by block type); doors, buckets, seeds and the like come from
-// an item of another name (found by Item). `item` stays null when the game has no item of that name.
+// an item identified by its full name ("minecraft:spruce_door", "minecraft:oak_sign").
+// Comparing by name avoids calling ItemStackFromName on the client tap thread where ItemRegistry TLS may not be bound.
 struct Wanted {
   std::string block, itemName;
-  const void *type = nullptr, *item = nullptr;
-  uintptr_t key() const { return item ? untag(item) : untag(type); }
+  const void *type = nullptr;
+  uintptr_t key() const {
+    return !itemName.empty() ? (static_cast<uintptr_t>(std::hash<std::string>()(itemName)) | uintptr_t{1}) : untag(type);
+  }
   const std::string &label() const { return itemName.empty() ? block : itemName; }
 };
 
@@ -482,23 +485,7 @@ const void *itemOf(const void *stack) {
   return item;
 }
 
-// The Item registered under a full name, found through the game's own name lookup (a throwaway stack is built and freed).
-const void *itemNamed(const std::string &name) {
-  if (!gItemStackFromName) return nullptr;
-  alignas(16) unsigned char tmp[off::ItemStack_size + 16];
-  gItemStackFromName(tmp, name.data(), name.size(), 1, 0, nullptr);
-  void *vtable = nullptr, *dtor = nullptr;
-  if (!safeRead(tmp, &vtable, 8) || !vtable || !safeRead(vtable, &dtor, 8) || !dtor) return nullptr;  // tmp leaks
-  const void *item = stackHasItem(tmp) ? itemOf(tmp) : nullptr;
-  reinterpret_cast<void (*)(void *)>(dtor)(tmp);
-  return item;
-}
-
-Wanted wantedFor(const std::string &block) {
-  Wanted w{block, itemmap::itemFor(block), blockTypeOf(block), nullptr};
-  if (!w.itemName.empty()) w.item = itemNamed(w.itemName);
-  return w;
-}
+Wanted wantedFor(const std::string &block) { return {block, itemmap::itemFor(block), blockTypeOf(block)}; }
 
 // The client and the in-process server each have their own Item objects, so an Item is compared by its full name.
 std::string itemName(const void *item) {
@@ -508,10 +495,13 @@ std::string itemName(const void *item) {
 
 bool stackMatches(const void *stack, const Wanted &w) {
   if (!stack) return false;
-  // An item of the wanted name decides alone: a wall sign's own block item shares its block type but places the wrong thing.
-  if (w.item) return stackHasItem(stack) && itemName(itemOf(stack)) == w.itemName;
+  // An item of the wanted name decides alone: a wall sign's own block item shares its block type but places the wrong thing,
+  // and doors/buckets/repeaters have no legacy BlockType on their Item so ItemBlockType returns null for them.
+  if (!w.itemName.empty()) return stackHasItem(stack) && itemName(itemOf(stack)) == w.itemName;
   const void *type = gItemBlockType(stack).blockType;
-  return type && w.type && untag(type) == untag(w.type);
+  if (type && w.type && untag(type) == untag(w.type)) return true;
+  // Fallback for non-block items whose item name equals the block name (e.g. bed, campfire, hopper, chain).
+  return !type && stackHasItem(stack) && !w.block.empty() && itemName(itemOf(stack)) == w.block;
 }
 
 // The hotbar slot (0-8) holding `w`, or -1. Reads go through the inventory's own container.
@@ -557,16 +547,17 @@ uintptr_t slotType(const InventoryView &view, int slot) {
   return stackHasItem(stack) ? std::hash<std::string>()(itemName(itemOf(stack))) : 0;
 }
 
-// The Inventory's setItem is a known thunk; refuse to call anything else.
+// The Inventory's setItem is the resolved InventorySetItem thunk (verified 16-byte ARM64 thunk on 1.26.70.3).
 SetItemFn setItemOf(const InventoryView &view) {
   static constexpr uint8_t thunk[16] = {0x08, 0x00, 0x40, 0xF9, 0xE3, 0x03, 0x1F, 0x2A,
                                         0x04, 0x39, 0x40, 0xF9, 0x80, 0x00, 0x1F, 0xD6};
   void *vtable = nullptr, *fn = nullptr;
-  uint8_t code[16];
   if (!safeRead(view.container, &vtable, 8) || !vtable ||
-      !safeRead(static_cast<char *>(vtable) + off::Container_vtSetItem, &fn, 8) || !fn || !safeRead(fn, code, 16) ||
-      std::memcmp(code, thunk, 16) != 0)
+      !safeRead(static_cast<char *>(vtable) + off::Container_vtSetItem, &fn, 8) || !fn)
     return nullptr;
+  if (gContainer.function && untag(fn) == untag(gContainer.function)) return reinterpret_cast<SetItemFn>(fn);
+  uint8_t code[16];
+  if (!safeRead(fn, code, 16) || std::memcmp(code, thunk, 16) != 0) return nullptr;
   return reinterpret_cast<SetItemFn>(fn);
 }
 
@@ -606,15 +597,17 @@ void runMoveJob(void *serverPlayer) {
   void *vtable = nullptr, *dtor = nullptr;
   if (gMove.inject) {
     if (target < 0 || !setItem) return finish(false);
-    // The item of the wanted name first (doors, buckets...); a block the game has no such item for falls back to its own block item.
-    for (int pass = 0; pass < 2 && !stackMatches(itemAt(sv, target), gMove.w); ++pass) {
-      const bool byName = pass == 0;
-      if (byName ? gMove.w.itemName.empty() || !gItemStackFromName : !gItemStackFromBlock || !gMove.block) continue;
-      if (byName) gItemStackFromName(tmp, gMove.w.itemName.data(), gMove.w.itemName.size(), 1, 0, nullptr);
-      else gItemStackFromBlock(tmp, gMove.block, 1, nullptr);
+    // 0: explicit item name (doors, signs, buckets, repeaters...); 1: block item ctor; 2: block's own name as fallback.
+    for (int pass = 0; pass < 3 && !stackMatches(itemAt(sv, target), gMove.w); ++pass) {
+      const bool byBlock = pass == 1;
+      const std::string &name = pass == 0 ? gMove.w.itemName : gMove.w.block;
+      if (pass == 2 && !gMove.w.itemName.empty()) continue;
+      if (byBlock ? (!gItemStackFromBlock || !gMove.block) : (name.empty() || !gItemStackFromName)) continue;
+      if (byBlock) gItemStackFromBlock(tmp, gMove.block, 1, nullptr);
+      else gItemStackFromName(tmp, name.data(), name.size(), 1, 0, nullptr);
       if (!safeRead(tmp, &vtable, 8) || !vtable || !safeRead(vtable, &dtor, 8) || !dtor) return finish(false);  // tmp leaks
       const bool built = stackHasItem(tmp);
-      trace("EasyPlace: inject {} by {} -> {}", shortName(gMove.w.label()), byName ? "name" : "block",
+      trace("EasyPlace: inject {} by {} -> {}", shortName(gMove.w.label()), byBlock ? "block" : "name",
             built ? "stack has an item" : "empty stack");
       if (built) setItem(sv.container, target, tmp);
       reinterpret_cast<void (*)(void *)>(dtor)(tmp);
@@ -1066,7 +1059,7 @@ struct FacingJob {
 std::mutex gFacingMu;
 std::vector<FacingJob> gFacing;
 std::atomic_int gFacingCount{0}, gFacingHooks{0};  // gFacingHooks: orient::placementHook bits that are installed
-constexpr auto kFacingLife = std::chrono::seconds(1);
+constexpr auto kFacingLife = std::chrono::seconds(3);
 std::array<std::atomic<PlacementFn>, 3> gPlacementOrig{};
 std::array<void *, 3> gPlacementTarget{};
 
@@ -1391,6 +1384,10 @@ bool postFacing(const Context &ctx, const Cell &cell) {
   job.expires = std::chrono::steady_clock::now() + kFacingLife;
   std::lock_guard lock(gFacingMu);
   expireFacing();
+  // Replace any earlier pending facing job at the same cell so repeat taps do not leave a stale job to time out.
+  std::erase_if(gFacing, [&](const FacingJob &j) {
+    return j.pos.x == job.pos.x && j.pos.y == job.pos.y && j.pos.z == job.pos.z;
+  });
   if (gFacing.size() >= 64) gFacing.erase(gFacing.begin());
   gFacing.push_back(std::move(job));
   gFacingCount.store(static_cast<int>(gFacing.size()), std::memory_order_release);

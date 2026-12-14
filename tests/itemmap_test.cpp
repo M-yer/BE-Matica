@@ -66,6 +66,19 @@ int main() {
   CHECK(itemFor("spruce_door").empty());
   CHECK(itemFor("other:spruce_door").empty());
   CHECK(itemFor("").empty());
+  // Powered/lit forms normalize to the placeable block form (including lit furnaces/smokers).
+  CHECK(bematica::itemmap::placedForm("minecraft:powered_repeater") == "minecraft:unpowered_repeater");
+  CHECK(bematica::itemmap::placedForm("minecraft:powered_comparator") == "minecraft:unpowered_comparator");
+  CHECK(bematica::itemmap::placedForm("minecraft:unlit_redstone_torch") == "minecraft:redstone_torch");
+  CHECK(bematica::itemmap::placedForm("minecraft:lit_redstone_lamp") == "minecraft:redstone_lamp");
+  CHECK(bematica::itemmap::placedForm("minecraft:lit_furnace") == "minecraft:furnace");
+  CHECK(bematica::itemmap::placedForm("minecraft:lit_blast_furnace") == "minecraft:blast_furnace");
+  CHECK(bematica::itemmap::placedForm("minecraft:lit_smoker") == "minecraft:smoker");
+  CHECK(bematica::itemmap::placedForm("lit_smoker") == "smoker");
+  CHECK(bematica::itemmap::placedForm("minecraft:smoker") == "minecraft:smoker");
+  CHECK(itemFor("minecraft:unpowered_repeater") == "minecraft:repeater");
+  CHECK(itemFor("minecraft:powered_repeater") == "minecraft:repeater");
+  CHECK(itemFor("minecraft:pale_oak_door") == "minecraft:pale_oak_door");
   if (failures) return 1;
   std::puts("itemmap_test OK");
   return 0;
