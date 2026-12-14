@@ -40,8 +40,13 @@ namespace {
 using namespace game;
 
 constexpr size_t kMaxQuads = 200000;
-constexpr size_t kQuadBatch = 512;   // vertices per Tessellator batch stay well under its limits
-constexpr size_t kLineBatch = 1024;
+constexpr size_t kQuadBatch = 4096;        // 16384 vertices/batch (well under 65535 16-bit index limit; 8x fewer draw calls)
+constexpr size_t kLineBatch = 8192;        // 16384 vertices/batch
+constexpr size_t kMaxDrawQuads = 32768;    // nearest-first per-frame face cap (<= 8 batches even on 200k-quad builds)
+constexpr size_t kMaxDrawLines = 24576;    // nearest-first per-frame block-outline cap (<= 3 batches)
+constexpr float kQuadDrawRadius = 96.0f;   // blocks around camera for box faces
+constexpr float kLineDrawRadius = 48.0f;   // blocks around camera for per-block outlines
+constexpr int64_t kMaxDrawUs = 4000;       // hard per-frame Tessellator submission budget (us)
 
 std::atomic<RenderLevelFn> gRenderLevelOrig{nullptr};
 void *gRenderLevelTarget = nullptr;
@@ -122,19 +127,24 @@ void rebuildLocked() {
   if (atlas) resolver.emplace(*atlas);
   // Right block, wrong states: hidden like a built one unless orientation markers show it. A wrong block replaces its
   // ghost by a marker. Both only while the verifier is on; off, only same-type cells are hidden, as before.
-  std::unordered_set<uint64_t> hidden;
+  std::unordered_set<uint64_t> extraHidden;
   std::vector<verify::Marked> marked;
   for (const auto &[key, kind] : gMarks) {
     using verify::Cell;
     const bool marker = gVerify.on && (kind == Cell::WrongType ? gVerify.wrongBlock
                                        : kind == Cell::WrongState ? gVerify.wrongOrientation : gVerify.extra);
-    if (kind != Cell::Extra && (marker || kind == Cell::WrongState)) hidden.insert(key);
+    if (kind != Cell::Extra && (marker || kind == Cell::WrongState)) extraHidden.insert(key);
     if (marker) marked.push_back({unpackAxis(key >> 42), unpackAxis((key >> 21) & 0x1FFFFF), unpackAxis(key & 0x1FFFFF), kind});
   }
-  hidden.insert(gPlaced.begin(), gPlaced.end());
+  const std::unordered_set<uint64_t> *hiddenPtr = &gPlaced;
+  if (!extraHidden.empty()) {
+    extraHidden.insert(gPlaced.begin(), gPlaced.end());
+    hiddenPtr = &extraHidden;
+  }
+  const bool needOutlines = gOutlines.load(std::memory_order_relaxed);
   gMarkMesh = marked.empty() ? nullptr : std::make_shared<const verify::Markers>(verify::buildMarkers(marked, kMaxMarkers));
   gMesh = gStructure ? std::make_shared<const HologramMesh>(
-                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, &hidden, resolver ? &*resolver : nullptr))
+                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, hiddenPtr, resolver ? &*resolver : nullptr, needOutlines))
                      : nullptr;
 }
 
@@ -143,23 +153,64 @@ void submit(void *screenContext, void *tess, void *material) {
   gRenderMesh(screenContext, tess, material, scratch);
 }
 
-void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, const Vec3f &cam, float alpha) {
-  for (size_t from = 0; from < quads.size(); from += kQuadBatch) {
-    const size_t to = std::min(quads.size(), from + kQuadBatch);
+void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, const Vec3f &cam, float alpha,
+               size_t maxCount = SIZE_MAX, std::chrono::steady_clock::time_point deadline = {}) {
+  const size_t limit = std::min(quads.size(), maxCount);
+  for (size_t from = 0; from < limit; from += kQuadBatch) {
+    if (from > 0 && deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= deadline) break;
+    const size_t to = std::min(limit, from + kQuadBatch);
     gBegin(tess, nullptr, QuadList, static_cast<int>((to - from) * 4), 0);
+    float lr = -1.0f, lg = -1.0f, lb = -1.0f;
     for (size_t i = from; i < to; ++i) {
       const Quad &q = quads[i];
-      gColor(tess, q.r, q.g, q.b, alpha);
+      if (q.r != lr || q.g != lg || q.b != lb) {
+        gColor(tess, q.r, q.g, q.b, alpha);
+        lr = q.r, lg = q.g, lb = q.b;
+      }
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
     }
     submit(sc, tess, mat);
   }
 }
 
+void drawSectionQuads(void *sc, void *tess, void *mat, const HologramMesh &mesh, const std::vector<uint32_t> &secIndices,
+                      const Vec3f &cam, float alpha, std::chrono::steady_clock::time_point deadline) {
+  size_t inBatch = 0, total = 0;
+  float lr = -1.0f, lg = -1.0f, lb = -1.0f;
+  auto flush = [&] {
+    if (!inBatch) return;
+    submit(sc, tess, mat);
+    inBatch = 0;
+    lr = lg = lb = -1.0f;
+  };
+  for (uint32_t si : secIndices) {
+    const MeshSection &sec = mesh.sections[si];
+    const size_t end = std::min(mesh.quads.size(), static_cast<size_t>(sec.quadStart) + sec.quadCount);
+    for (size_t i = sec.quadStart; i < end && total < kMaxDrawQuads; ++i, ++total) {
+      if (inBatch == 0) {
+        if (total > 0 && std::chrono::steady_clock::now() >= deadline) return;
+        gBegin(tess, nullptr, QuadList, static_cast<int>(kQuadBatch * 4), 0);
+      }
+      const Quad &q = mesh.quads[i];
+      if (q.r != lr || q.g != lg || q.b != lb) {
+        gColor(tess, q.r, q.g, q.b, alpha);
+        lr = q.r, lg = q.g, lb = q.b;
+      }
+      for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
+      if (++inBatch == kQuadBatch) flush();
+    }
+    if (total >= kMaxDrawQuads) break;
+  }
+  flush();
+}
+
 void drawLines(void *sc, void *tess, void *mat, const std::vector<Line> &lines, const Vec3f &cam,
-               std::array<float, 4> rgba = {0.3f, 0.75f, 1.0f, 1.0f}) {
-  for (size_t from = 0; from < lines.size(); from += kLineBatch) {
-    const size_t to = std::min(lines.size(), from + kLineBatch);
+               std::array<float, 4> rgba = {0.3f, 0.75f, 1.0f, 1.0f}, size_t maxCount = SIZE_MAX,
+               std::chrono::steady_clock::time_point deadline = {}) {
+  const size_t limit = std::min(lines.size(), maxCount);
+  for (size_t from = 0; from < limit; from += kLineBatch) {
+    if (from > 0 && deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= deadline) break;
+    const size_t to = std::min(limit, from + kLineBatch);
     gBegin(tess, nullptr, LineList, static_cast<int>((to - from) * 2), 0);
     gColor(tess, rgba[0], rgba[1], rgba[2], rgba[3]);
     for (size_t i = from; i < to; ++i) {
@@ -169,6 +220,33 @@ void drawLines(void *sc, void *tess, void *mat, const std::vector<Line> &lines, 
     }
     submit(sc, tess, mat);
   }
+}
+
+void drawSectionLines(void *sc, void *tess, void *mat, const HologramMesh &mesh, const std::vector<uint32_t> &secIndices,
+                      const Vec3f &cam, std::array<float, 4> rgba, std::chrono::steady_clock::time_point deadline) {
+  size_t inBatch = 0, total = 0;
+  auto flush = [&] {
+    if (!inBatch) return;
+    submit(sc, tess, mat);
+    inBatch = 0;
+  };
+  for (uint32_t si : secIndices) {
+    const MeshSection &sec = mesh.sections[si];
+    const size_t end = std::min(mesh.blockLines.size(), static_cast<size_t>(sec.lineStart) + sec.lineCount);
+    for (size_t i = sec.lineStart; i < end && total < kMaxDrawLines; ++i, ++total) {
+      if (inBatch == 0) {
+        if (total > 0 && std::chrono::steady_clock::now() >= deadline) return;
+        gBegin(tess, nullptr, LineList, static_cast<int>(kLineBatch * 2), 0);
+        gColor(tess, rgba[0], rgba[1], rgba[2], rgba[3]);
+      }
+      const Line &l = mesh.blockLines[i];
+      gVertex(tess, l.a.x - cam.x, l.a.y - cam.y, l.a.z - cam.z);
+      gVertex(tess, l.b.x - cam.x, l.b.y - cam.y, l.b.z - cam.z);
+      if (++inBatch == kLineBatch) flush();
+    }
+    if (total >= kMaxDrawLines) break;
+  }
+  flush();
 }
 
 template <typename T> T at(void *base, unsigned offset) {
@@ -229,10 +307,15 @@ bool aimRay(const char *levelRenderer, Vec3f &eye, Vec3f &dir, int32_t &hitType,
     retry.succeeded();
   }
   const char *hr = static_cast<const char *>(reinterpret_cast<GetHitResultFn>(gLevel.function)(level));
+  // Read rayStart (0x0), rayDir (0xC), type (0x18), pos (0x20) in one syscall instead of four.
+  static_assert(off::HitResult_pos + sizeof(BlockPos) <= 0x2C);
+  unsigned char raw[0x2C];
+  if (!hr || !safeRead(hr, raw, sizeof(raw))) return false;
   Vec3f d{};
-  if (!hr || !safeRead(hr + off::HitResult_rayStart, &eye, sizeof(eye)) || !safeRead(hr + off::HitResult_rayDir, &d, sizeof(d)) ||
-      !safeRead(hr + off::HitResult_type, &hitType, sizeof(hitType)) || !safeRead(hr + off::HitResult_pos, &hitPos, sizeof(hitPos)))
-    return false;
+  std::memcpy(&eye, raw + off::HitResult_rayStart, sizeof(eye));
+  std::memcpy(&d, raw + off::HitResult_rayDir, sizeof(d));
+  std::memcpy(&hitType, raw + off::HitResult_type, sizeof(hitType));
+  std::memcpy(&hitPos, raw + off::HitResult_pos, sizeof(hitPos));
   const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
   if (!(len > 1e-4f) || !finite(eye)) return false;
   dir = {d.x / len, d.y / len, d.z / len};
@@ -315,7 +398,20 @@ size_t countWanted(const Structure &s, const View &view) {
 verify::Scanner gScan;
 std::array<int, 3> gScanOrigin{}, gScanSize{};
 View gScanView;
-std::unordered_map<int32_t, const void *> gExpected;  // palette index -> the Block with the structure's states, null = unknown
+std::unordered_map<int32_t, const void *> gExpected;   // palette index -> the Block with the structure's states, null = unknown
+std::vector<uintptr_t> gPaletteTypes;                  // palette index -> untagged BlockType* (avoids string hash per cell)
+std::unordered_map<uintptr_t, uintptr_t> gBlockTypes;  // untagged Block* -> untagged BlockType* (avoids process_vm_readv per cell)
+
+uintptr_t blockTypeCached(const void *block) {
+  const uintptr_t key = untag(block);
+  if (!key) return 0;
+  if (const auto it = gBlockTypes.find(key); it != gBlockTypes.end()) return it->second;
+  const void *type = nullptr;
+  if (!safeRead(static_cast<const char *>(block) + off::Block_blockType, &type, 8) || !type) return 0;
+  const uintptr_t wt = untag(type);
+  if (gBlockTypes.size() < 8192) gBlockTypes.emplace(key, wt);
+  return wt;
+}
 
 std::array<int, 3> scanCell(size_t i) {
   const int sz = gScanSize[2], sy = gScanSize[1];
@@ -329,13 +425,13 @@ verify::Cell cellState(void *source, const Structure &s, std::array<int, 3> worl
   const int32_t want = expectedAt(s, gScanOrigin, gScanView, world, &wantsAir);
   if (want < 0 && !wantsAir) return verify::Cell::Skip;
   const void *block = gGetBlock(source, BlockPos{world[0], world[1], world[2]});
-  const void *type = nullptr;
-  if (!block || !safeRead(static_cast<const char *>(block) + off::Block_blockType, &type, 8) || !type) return last;
-  const uintptr_t worldType = untag(type);
+  const uintptr_t worldType = blockTypeCached(block);
+  if (!worldType) return last;
   if (want < 0) return verify::classify(false, clearType(worldType), false, false);
   const BlockState &bs = s.palette[want];
   const uintptr_t family = familyOf(worldType);
-  const bool sameType = family == typeOf(bs.name);
+  const uintptr_t wantType = static_cast<size_t>(want) < gPaletteTypes.size() ? gPaletteTypes[want] : typeOf(bs.name);
+  const bool sameType = family == wantType;
   bool sameState = true;
   // Powered forms were folded onto the placed one, so their states differ by design.
   if (sameType && family == worldType && !bs.states.items.empty()) {
@@ -372,6 +468,9 @@ void refreshPlaced(const char *levelRenderer, const Structure &s) {
     gScan.reset(static_cast<size_t>(size[0]) * size[1] * size[2]);
     gScanOrigin = origin, gScanSize = size, gScanView = view;
     gExpected.clear();
+    gBlockTypes.clear();
+    gPaletteTypes.resize(s.palette.size());
+    for (size_t k = 0; k < s.palette.size(); ++k) gPaletteTypes[k] = typeOf(s.palette[k].name);
     nextSweep = {};
     const size_t total = countWanted(s, view);
     std::lock_guard lock(gMu);
@@ -970,10 +1069,27 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
       drewTextured = textured::draw(screenContext, tess, static_cast<const char *>(self), lrp, mesh->blocks, *structure, view, cam);
     if (tintColor) tintColor[3] = 1.0f;
   }
-  if (!drewTextured && haveFace && gFill.load(std::memory_order_relaxed)) drawQuads(screenContext, tess, faceMat, mesh->quads, cam, gAlpha.load(std::memory_order_relaxed));
+  const auto drawDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(kMaxDrawUs);
+  const bool drawFill = !drewTextured && haveFace && gFill.load(std::memory_order_relaxed) && !mesh->quads.empty();
+  const bool drawBlockOutlines = haveLine && gOutlines.load(std::memory_order_relaxed) && !mesh->blockLines.empty();
+  static std::vector<uint32_t> quadSecs, lineSecs;  // render thread only, reused across frames
+  if ((drawFill || drawBlockOutlines) && !mesh->sections.empty()) {
+    selectVisibleSections(mesh->sections, cam, kQuadDrawRadius, kLineDrawRadius, drawFill ? kMaxDrawQuads : 0,
+                          drawBlockOutlines ? kMaxDrawLines : 0, quadSecs, lineSecs);
+  }
+  if (drawFill) {
+    const float alpha = gAlpha.load(std::memory_order_relaxed);
+    if (!mesh->sections.empty()) drawSectionQuads(screenContext, tess, faceMat, *mesh, quadSecs, cam, alpha, drawDeadline);
+    else drawQuads(screenContext, tess, faceMat, mesh->quads, cam, alpha, kMaxDrawQuads, drawDeadline);
+  }
   if (haveLine) {
     if (!outlineDrawn) drawLines(screenContext, tess, lineMat, mesh->lines, cam);
-    if (gOutlines.load(std::memory_order_relaxed)) drawLines(screenContext, tess, lineMat, mesh->blockLines, cam);
+    if (drawBlockOutlines) {
+      if (!mesh->sections.empty())
+        drawSectionLines(screenContext, tess, lineMat, *mesh, lineSecs, cam, {0.3f, 0.75f, 1.0f, 1.0f}, drawDeadline);
+      else
+        drawLines(screenContext, tess, lineMat, mesh->blockLines, cam, {0.3f, 0.75f, 1.0f, 1.0f}, kMaxDrawLines, drawDeadline);
+    }
     if (gSelecting.load(std::memory_order_relaxed)) drawSelection(screenContext, tess, lineMat, cam);
   }
   if (markers) {
@@ -1157,7 +1273,13 @@ void setView(const View &view) {
 }
 void setVisible(bool visible) { gVisible = visible; }
 void setOpacity(float alpha) { gAlpha = std::clamp(alpha, 0.05f, 1.0f); }
-void setOutlines(bool on) { gOutlines = on; }
+void setOutlines(bool on) {
+  const bool was = gOutlines.exchange(on);
+  if (on && !was) {
+    std::lock_guard lock(gMu);
+    if (gStructure && (!gMesh || !gMesh->hasOutlines)) rebuildLocked();
+  }
+}
 void setFill(bool on) { gFill = on; }
 void setVerify(const VerifySettings &v) {
   std::lock_guard lock(gMu);

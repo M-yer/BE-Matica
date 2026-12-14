@@ -55,11 +55,12 @@ std::array<int, 3> viewSize(const Structure &s, const View &v) {
 }
 
 HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View &view, size_t maxQuads,
-                       const std::unordered_set<uint64_t> *placed, const TextureResolver *textures) {
+                       const std::unordered_set<uint64_t> *placed, const TextureResolver *textures, bool buildOutlines) {
   static std::atomic<uint64_t> generations{0};
   HologramMesh mesh;
   mesh.generation = ++generations;
   mesh.textured = textures != nullptr;
+  mesh.hasOutlines = buildOutlines;
   const int sx = s.size[0], sy = s.size[1], sz = s.size[2];
   const int rot = ((view.rotation % 4) + 4) % 4;
 
@@ -71,11 +72,11 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
     }
   };
 
-  std::vector<bool> solid(s.volume());
+  std::vector<uint8_t> solid(s.volume(), 0);
   std::vector<std::array<float, 3>> colors(s.palette.size());
-  std::vector<bool> paletteEmpty(s.palette.size());
+  std::vector<uint8_t> paletteEmpty(s.palette.size(), 0);
   for (size_t k = 0; k < s.palette.size(); ++k) {
-    paletteEmpty[k] = isEmpty(s.palette[k].name);
+    paletteEmpty[k] = isEmpty(s.palette[k].name) ? 1 : 0;
     tint(s.palette[k].name, colors[k][0], colors[k][1], colors[k][2]);
   }
 
@@ -95,8 +96,8 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   };
   constexpr float kShade[6] = {1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f};  // up, down, north, south, west, east
 
-  // Structure-local point (0..sx, 0..sy, 0..sz) to world, applying mirror then rotation.
-  auto toWorld = [&](float x, float y, float z) {
+  // Precompute the affine transform (mirror then rotation) once so every inner-loop call is two multiplies.
+  auto slowToWorld = [&](float x, float y, float z) {
     if (view.mirror) x = sx - x;
     float w = sx, d = sz;
     for (int r = 0; r < rot; ++r) {  // clockwise from above: +x -> +z
@@ -106,91 +107,140 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
     }
     return Vec3f{origin[0] + x, origin[1] + y, origin[2] + z};
   };
-
-  for (int x = 0; x < sx; ++x)
-    for (int y = 0; y < sy; ++y)
-      for (int z = 0; z < sz; ++z) {
-        const size_t i = s.index(x, y, z);
-        const int32_t idx = s.layers[0][i];
-        solid[i] = idx >= 0 && !paletteEmpty[idx] && shownLayer(y);
-        if (solid[i] && placed && !placed->empty()) {
-          const Vec3f w = toWorld(x + 0.5f, y + 0.5f, z + 0.5f);
-          if (placed->count(packWorld(static_cast<int>(std::floor(w.x)), static_cast<int>(std::floor(w.y)),
-                                      static_cast<int>(std::floor(w.z)))))
-            solid[i] = false;
-        }
-      }
-
-  struct PairHash {
-    size_t operator()(const std::pair<uint64_t, uint64_t> &p) const { return std::hash<uint64_t>()(p.first * 31 + p.second); }
+  const Vec3f p0 = slowToWorld(0, 0, 0), p1x = slowToWorld(1, 0, 0), p1z = slowToWorld(0, 0, 1);
+  const float ox = p0.x, oy = p0.y, oz = p0.z;
+  const float ux = p1x.x - ox, uz = p1x.z - oz;
+  const float vx = p1z.x - ox, vz = p1z.z - oz;
+  const int c0x = static_cast<int>(std::floor(ox + 0.5f * ux + 0.5f * vx));
+  const int c0y = origin[1];
+  const int c0z = static_cast<int>(std::floor(oz + 0.5f * uz + 0.5f * vz));
+  const int iux = static_cast<int>(std::lround(ux)), iuz = static_cast<int>(std::lround(uz));
+  const int ivx = static_cast<int>(std::lround(vx)), ivz = static_cast<int>(std::lround(vz));
+  auto toWorld = [&](float x, float y, float z) {
+    return Vec3f{ox + ux * x + vx * z, oy + y, oz + uz * x + vz * z};
   };
-  std::unordered_set<std::pair<uint64_t, uint64_t>, PairHash> edges;
+  auto cellOf = [&](int x, int y, int z) -> std::array<int, 3> {
+    return {c0x + iux * x + ivx * z, c0y + y, c0z + iuz * x + ivz * z};
+  };
+
+  const bool hasPlaced = placed && !placed->empty();
+  const auto &layer0 = s.layers[0];
   for (int x = 0; x < sx; ++x)
-    for (int y = 0; y < sy; ++y)
+    for (int y = 0; y < sy; ++y) {
+      if (!shownLayer(y)) continue;
       for (int z = 0; z < sz; ++z) {
         const size_t i = s.index(x, y, z);
-        if (!solid[i]) continue;
-        const auto &c = colors[s.layers[0][i]];
-        bool exposed = false;
-        std::array<int, 3> cell{};
-        if (textures) {
-          const Vec3f w = toWorld(x + 0.5f, y + 0.5f, z + 0.5f);
-          cell = {static_cast<int>(std::floor(w.x)), static_cast<int>(std::floor(w.y)), static_cast<int>(std::floor(w.z))};
+        const int32_t idx = layer0[i];
+        if (idx < 0 || paletteEmpty[idx]) continue;
+        if (hasPlaced) {
+          const auto c = cellOf(x, y, z);
+          if (placed->count(packWorld(c[0], c[1], c[2]))) continue;
         }
-        for (int f = 0; f < 6; ++f) {
-          const int nx = x + kDir[f][0], ny = y + kDir[f][1], nz = z + kDir[f][2];
-          const bool inside = nx >= 0 && ny >= 0 && nz >= 0 && nx < sx && ny < sy && nz < sz;
-          if (inside && solid[s.index(nx, ny, nz)]) continue;
-          if (mesh.quads.size() >= maxQuads) goto outline;
-          Quad q{};
-          for (int k = 0; k < 4; ++k) {
-            // Mirroring flips the winding; reverse the corners so faces still point outward.
-            const int c4 = view.mirror ? 3 - k : k;
-            q.v[k] = toWorld(x + kCorner[f][c4][0], y + kCorner[f][c4][1], z + kCorner[f][c4][2]);
-          }
-          q.r = c[0], q.g = c[1], q.b = c[2];
-          mesh.quads.push_back(q);
-          if (textures) {
-            const Face wf = worldFace(static_cast<Face>(f), rot, view.mirror);
-            const FaceTexture *ft = faceTexture(s.layers[0][i], wf);
-            QuadUv uv{};
-            uv.shade = kShade[static_cast<int>(wf)];
-            for (int k = 0; k < 4; ++k) {
-              if (!ft) {
-                uv.uv[k][0] = -1.0f;
-                continue;
+        solid[i] = 1;
+      }
+    }
+
+  // Flat edge deduplication bitset (bits 0/1/2 = +X/+Y/+Z edge from vertex) avoids hundreds of thousands of
+  // hash-table allocations during mesh rebuilds; falls back to a packed uint64 set on huge sparse dimensions.
+  const uint64_t vgx = static_cast<uint64_t>(sx) + 1, vgy = static_cast<uint64_t>(sy) + 1, vgz = static_cast<uint64_t>(sz) + 1;
+  const bool useEdgeGrid = buildOutlines && vgx * vgy <= 8'000'000 / std::max<uint64_t>(1, vgz);
+  std::vector<uint8_t> edgeGrid(useEdgeGrid ? static_cast<size_t>(vgx * vgy * vgz) : 0, 0);
+  std::unordered_set<uint64_t> edgeSet;
+  auto markEdge = [&](int gx, int gy, int gz, int axis) -> bool {
+    if (useEdgeGrid) {
+      const size_t idx = (static_cast<size_t>(gx) * vgy + gy) * vgz + gz;
+      const uint8_t bit = static_cast<uint8_t>(1u << axis);
+      if (edgeGrid[idx] & bit) return false;
+      edgeGrid[idx] |= bit;
+      return true;
+    }
+    const uint64_t key = (static_cast<uint64_t>(gx) << 42) | (static_cast<uint64_t>(gy) << 22) |
+                         (static_cast<uint64_t>(gz) << 2) | static_cast<uint64_t>(axis);
+    return edgeSet.insert(key).second;
+  };
+
+  constexpr int kSec = 16;
+  const Face worldFaces[6] = {
+      worldFace(Face::Up, rot, view.mirror),    worldFace(Face::Down, rot, view.mirror),
+      worldFace(Face::North, rot, view.mirror), worldFace(Face::South, rot, view.mirror),
+      worldFace(Face::West, rot, view.mirror),  worldFace(Face::East, rot, view.mirror),
+  };
+
+  for (int bx = 0; bx < sx; bx += kSec)
+    for (int by = 0; by < sy; by += kSec)
+      for (int bz = 0; bz < sz; bz += kSec) {
+        const int ex = std::min(bx + kSec, sx), ey = std::min(by + kSec, sy), ez = std::min(bz + kSec, sz);
+        const uint32_t qStart = static_cast<uint32_t>(mesh.quads.size());
+        const uint32_t lStart = static_cast<uint32_t>(mesh.blockLines.size());
+        bool hitLimit = false;
+        for (int x = bx; x < ex && !hitLimit; ++x)
+          for (int y = by; y < ey && !hitLimit; ++y)
+            for (int z = bz; z < ez; ++z) {
+              const size_t i = s.index(x, y, z);
+              if (!solid[i]) continue;
+              const int32_t pal = layer0[i];
+              const auto &c = colors[pal];
+              bool exposed = false;
+              const std::array<int, 3> cell = cellOf(x, y, z);
+              for (int f = 0; f < 6; ++f) {
+                const int nx = x + kDir[f][0], ny = y + kDir[f][1], nz = z + kDir[f][2];
+                const bool inside = nx >= 0 && ny >= 0 && nz >= 0 && nx < sx && ny < sy && nz < sz;
+                if (inside && solid[s.index(nx, ny, nz)]) continue;
+                if (mesh.quads.size() >= maxQuads) {
+                  hitLimit = true;
+                  break;
+                }
+                Quad q{};
+                for (int k = 0; k < 4; ++k) {
+                  // Mirroring flips the winding; reverse the corners so faces still point outward.
+                  const int c4 = view.mirror ? 3 - k : k;
+                  q.v[k] = toWorld(x + kCorner[f][c4][0], y + kCorner[f][c4][1], z + kCorner[f][c4][2]);
+                }
+                q.r = c[0], q.g = c[1], q.b = c[2];
+                mesh.quads.push_back(q);
+                if (textures) {
+                  const Face wf = worldFaces[f];
+                  const FaceTexture *ft = faceTexture(pal, wf);
+                  QuadUv uv{};
+                  uv.shade = kShade[static_cast<int>(wf)];
+                  for (int k = 0; k < 4; ++k) {
+                    if (!ft) {
+                      uv.uv[k][0] = -1.0f;
+                      continue;
+                    }
+                    float a, b;
+                    faceCoords(wf, std::round(q.v[k].x - cell[0]), std::round(q.v[k].y - cell[1]),
+                               std::round(q.v[k].z - cell[2]), a, b);
+                    ft->uv(a, b, uv.uv[k][0], uv.uv[k][1]);
+                  }
+                  mesh.uvs.push_back(uv);
+                }
+                exposed = true;
               }
-              float a, b;
-              faceCoords(wf, std::round(q.v[k].x - cell[0]), std::round(q.v[k].y - cell[1]), std::round(q.v[k].z - cell[2]), a, b);
-              ft->uv(a, b, uv.uv[k][0], uv.uv[k][1]);
+              if (exposed && buildOutlines && mesh.blockLines.size() < maxQuads) {
+                // The 12 unit edges of the block in canonical structure-local (vertex, axis) form.
+                static constexpr int kCanon[12][4] = {
+                    {0, 0, 0, 0}, {0, 0, 1, 0}, {0, 1, 0, 0}, {0, 1, 1, 0},  // +X
+                    {0, 0, 0, 1}, {1, 0, 0, 1}, {0, 0, 1, 1}, {1, 0, 1, 1},  // +Y
+                    {0, 0, 0, 2}, {1, 0, 0, 2}, {0, 1, 0, 2}, {1, 1, 0, 2},  // +Z
+                };
+                for (const auto &e : kCanon) {
+                  const int gx = x + e[0], gy = y + e[1], gz = z + e[2], ax = e[3];
+                  if (markEdge(gx, gy, gz, ax)) {
+                    mesh.blockLines.push_back(
+                        {toWorld(gx, gy, gz), toWorld(gx + (ax == 0), gy + (ax == 1), gz + (ax == 2))});
+                  }
+                }
+              }
+              if (exposed) mesh.blocks.push_back({cell[0], cell[1], cell[2], pal});
+              if (hitLimit) break;
             }
-            mesh.uvs.push_back(uv);
-          }
-          exposed = true;
+        const uint32_t qCount = static_cast<uint32_t>(mesh.quads.size()) - qStart;
+        const uint32_t lCount = static_cast<uint32_t>(mesh.blockLines.size()) - lStart;
+        if (qCount || lCount) {
+          mesh.sections.push_back({toWorld(0.5f * (bx + ex), 0.5f * (by + ey), 0.5f * (bz + ez)), qStart, qCount, lStart, lCount});
         }
-        if (exposed && mesh.blockLines.size() < maxQuads) {
-          // The 12 edges of the block; an edge shared with a neighbouring block is added once.
-          static constexpr int kCube[12][2][3] = {{{0, 0, 0}, {1, 0, 0}}, {{1, 0, 0}, {1, 0, 1}}, {{1, 0, 1}, {0, 0, 1}},
-                                                  {{0, 0, 1}, {0, 0, 0}}, {{0, 1, 0}, {1, 1, 0}}, {{1, 1, 0}, {1, 1, 1}},
-                                                  {{1, 1, 1}, {0, 1, 1}}, {{0, 1, 1}, {0, 1, 0}}, {{0, 0, 0}, {0, 1, 0}},
-                                                  {{1, 0, 0}, {1, 1, 0}}, {{1, 0, 1}, {1, 1, 1}}, {{0, 0, 1}, {0, 1, 1}}};
-          for (const auto &e : kCube) {
-            const Vec3f a = toWorld(x + e[0][0], y + e[0][1], z + e[0][2]);
-            const Vec3f b = toWorld(x + e[1][0], y + e[1][1], z + e[1][2]);
-            auto key = [](const Vec3f &v) {
-              return (static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int>(v.x) & 0x1FFFFF)) << 42) |
-                     (static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int>(v.y) & 0x1FFFFF)) << 21) |
-                     static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int>(v.z) & 0x1FFFFF));
-            };
-            const uint64_t ka = key(a), kb = key(b);
-            if (edges.insert(ka < kb ? std::make_pair(ka, kb) : std::make_pair(kb, ka)).second) mesh.blockLines.push_back({a, b});
-          }
-        }
-        if (exposed) {
-          const Vec3f w = toWorld(x + 0.5f, y + 0.5f, z + 0.5f);
-          mesh.blocks.push_back({static_cast<int>(std::floor(w.x)), static_cast<int>(std::floor(w.y)),
-                                 static_cast<int>(std::floor(w.z)), s.layers[0][i]});
-        }
+        if (hitLimit) goto outline;
       }
 
 outline:
@@ -210,6 +260,40 @@ outline:
     for (const auto &e : kEdge) mesh.lines.push_back({q[e[0]], q[e[1]]});
   }
   return mesh;
+}
+
+void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f &cam, float quadRadius, float lineRadius,
+                           size_t maxQuads, size_t maxLines, std::vector<uint32_t> &quadSections,
+                           std::vector<uint32_t> &lineSections) {
+  quadSections.clear();
+  lineSections.clear();
+  if (sections.empty()) return;
+  constexpr float kHalfDiag = 14.0f;  // ~8 * sqrt(3) for a 16^3 section
+  const float qMax2 = (quadRadius + kHalfDiag) * (quadRadius + kHalfDiag);
+  const float lMax2 = (lineRadius + kHalfDiag) * (lineRadius + kHalfDiag);
+  const float anyMax2 = std::max(qMax2, lMax2);
+  std::vector<std::pair<float, uint32_t>> cand;
+  cand.reserve(sections.size());
+  for (uint32_t i = 0; i < sections.size(); ++i) {
+    const auto &sec = sections[i];
+    const float dx = sec.center.x - cam.x, dy = sec.center.y - cam.y, dz = sec.center.z - cam.z;
+    const float d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= anyMax2) cand.emplace_back(d2, i);
+  }
+  std::sort(cand.begin(), cand.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+  size_t qUsed = 0, lUsed = 0;
+  for (const auto &[d2, idx] : cand) {
+    const auto &sec = sections[idx];
+    if (sec.quadCount && d2 <= qMax2 && qUsed < maxQuads) {
+      quadSections.push_back(idx);
+      qUsed += sec.quadCount;
+    }
+    if (sec.lineCount && d2 <= lMax2 && lUsed < maxLines) {
+      lineSections.push_back(idx);
+      lUsed += sec.lineCount;
+    }
+    if (qUsed >= maxQuads && lUsed >= maxLines) break;
+  }
 }
 
 int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world, bool *wantsAir) {

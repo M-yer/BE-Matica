@@ -35,14 +35,22 @@ struct QuadUv {
   float shade;  // brightness of the face by its direction, like the game's own
 };
 
+struct MeshSection {
+  Vec3f center{};
+  uint32_t quadStart = 0, quadCount = 0;
+  uint32_t lineStart = 0, lineCount = 0;
+};
+
 struct HologramMesh {
   uint64_t generation = 0;        // unique per built mesh, so cached GPU copies can tell meshes apart
   bool textured = false;          // built with a TextureResolver: `uvs` is parallel to `quads`
+  bool hasOutlines = true;        // true when `blockLines` was populated
   std::vector<QuadUv> uvs;
-  std::vector<Quad> quads;        // block faces, world coordinates
+  std::vector<Quad> quads;        // block faces, world coordinates (contiguous per section)
   std::vector<Line> lines;        // outline of the whole structure
   std::vector<BlockCell> blocks;  // blocks with at least one visible face, for the textured view
-  std::vector<Line> blockLines;   // edges of those blocks (shared edges once), for the outline style
+  std::vector<Line> blockLines;   // edges of those blocks (shared edges once), for the outline style (contiguous per section)
+  std::vector<MeshSection> sections;  // 16^3 spatial sections into `quads` and `blockLines`
 };
 
 struct View {
@@ -61,7 +69,14 @@ std::array<int, 3> viewSize(const Structure &s, const View &v);
 // `placed` (optional) holds world positions (packWorld) already built correctly; those blocks are left out entirely.
 // `textures` (optional) also fills `uvs`: the block's own texture on every face, turned to match the rotated / mirrored view.
 HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View &view, size_t maxQuads,
-                       const std::unordered_set<uint64_t> *placed = nullptr, const TextureResolver *textures = nullptr);
+                       const std::unordered_set<uint64_t> *placed = nullptr, const TextureResolver *textures = nullptr,
+                       bool buildOutlines = true);
+
+// Picks nearest sections within `quadRadius` / `lineRadius` (plus section half-diagonal) up to the per-frame
+// quad/line budgets, so huge schematics stay smooth instead of submitting hundreds of draw calls every frame.
+void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f &cam, float quadRadius, float lineRadius,
+                           size_t maxQuads, size_t maxLines, std::vector<uint32_t> &quadSections,
+                           std::vector<uint32_t> &lineSections);
 
 inline uint64_t packWorld(int x, int y, int z) {
   return (static_cast<uint64_t>(static_cast<uint32_t>(x) & 0x1FFFFF) << 42) |
