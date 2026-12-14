@@ -3,6 +3,7 @@
 #include "atlas.hpp"
 #include "easyplace.hpp"
 #include "game.hpp"
+#include "game_identity.hpp"
 #include "glquads.hpp"
 #include "zipfile.hpp"
 
@@ -414,18 +415,38 @@ void install(pl::log::Logger &log) {
   struct Want {
     const char *name, *sig;
     void **out;
+    const char *tail = nullptr;
+    uintptr_t tailOffset = 16;
   };
+  // Verified unique +16 tails on MC 1.26.70.3 for functions whose game.hpp signature minus 16 bytes is not unique.
+  constexpr const char *kTessBeginTail =
+      "FD 03 00 91 08 60 4A 39 09 54 49 39 08 01 09 2A 28 0E 00 35 F3 03 00 AA";
+  constexpr const char *kAppendBlockTail =
+      "FA 67 1A A9 F8 5F 1B A9 F6 57 1C A9 F4 4F 1D A9 FD 03 06 91 5C D0 3B D5 F3 03 00 AA";
+  constexpr const char *kBlockLookupTail =
+      "FF 03 07 D1 FD 7B 17 A9 FC C3 00 F9 F8 5F 19 A9 F6 57 1A A9 F4 4F 1B A9 FD C3 05 91 58 D0 3B D5 F3 03 00 AA E0 43 00 91";
   const Want wants[] = {
-      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin)},
+      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin), kTessBeginTail, 16},
       {"RenderMeshImmediately", sig::RenderMeshImmediately, reinterpret_cast<void **>(&gRenderMesh)},
-      {"AppendTessellatedBlock", sig::AppendTessellatedBlock, reinterpret_cast<void **>(&gAppend)},
+      {"AppendTessellatedBlock", sig::AppendTessellatedBlock, reinterpret_cast<void **>(&gAppend), kAppendBlockTail, 16},
       {"TextureVariantWrap", sig::TextureVariantWrap, reinterpret_cast<void **>(&gWrap)},
-      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry)},
-      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup)},
+      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry), "", 0},
+      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup), kBlockLookupTail, 16},
   };
-  std::vector<std::string> sigs;
-  for (const auto &w : wants) sigs.emplace_back(w.sig);
-  const auto found = pl::memory::resolveSignatures(sigs, "libminecraftpe.so");
+  std::vector<SigTarget> targets;
+  targets.reserve(std::size(wants));
+  for (const auto &w : wants) targets.push_back({w.name, w.sig, w.tail, w.tailOffset});
+  std::vector<std::string> fellBack;
+  auto found = resolveWithPrologueFallback(
+      targets, [](const std::vector<std::string> &sigs) { return pl::memory::resolveSignatures(sigs, "libminecraftpe.so"); }, &fellBack);
+  for (const std::string &name : fellBack)
+    log.info("BE-Matica: Textured {} was already hooked by another mod, resolved via prologue-free tail", name);
+  if (!found[sig::BlockRegistry] && found[sig::BlockLookupByName] > 12) {
+    uint32_t insns[3]{};
+    const uintptr_t cand = found[sig::BlockLookupByName] - 12;
+    if (safeRead(reinterpret_cast<const void *>(cand), insns, sizeof(insns)) && looksLikeAdrpAddRet(insns))
+      found[sig::BlockRegistry] = cand;
+  }
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
     if (it == found.end() || !it->second) {

@@ -4,8 +4,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <sys/uio.h>
 #include <unistd.h>
+#include <unordered_map>
 #include <vector>
 
 namespace bematica::game {
@@ -69,6 +72,70 @@ private:
 
 inline int64_t steadyMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Strips the first `bytes` tokens from a space-separated byte signature (used when another mod's inline hook
+// overwrote a function's prologue). Empty if fewer tokens remain.
+inline std::string signatureTail(std::string_view sig, size_t bytes = 16) {
+  size_t pos = 0, skipped = 0;
+  while (pos < sig.size() && skipped < bytes) {
+    while (pos < sig.size() && sig[pos] == ' ') ++pos;
+    if (pos >= sig.size()) break;
+    while (pos < sig.size() && sig[pos] != ' ') ++pos;
+    ++skipped;
+  }
+  while (pos < sig.size() && sig[pos] == ' ') ++pos;
+  return skipped == bytes && pos < sig.size() ? std::string(sig.substr(pos)) : std::string();
+}
+
+struct SigTarget {
+  const char *name;
+  const char *sig;
+  // nullptr = auto-strip first `tailOffset` bytes of `sig`; "" = disable tail fallback; non-empty = explicit tail sig.
+  const char *tail = nullptr;
+  uintptr_t tailOffset = 16;
+};
+
+// Resolves `targets` in one pass; for any miss whose prologue another mod may have hooked, retries once using its
+// prologue-free tail and subtracts `tailOffset`. `resolve` maps a batch of signatures to addresses (0 = not found).
+template <class ResolveFn>
+inline std::unordered_map<std::string, uintptr_t> resolveWithPrologueFallback(
+    const std::vector<SigTarget> &targets, ResolveFn &&resolve, std::vector<std::string> *fellBack = nullptr) {
+  std::vector<std::string> primary;
+  primary.reserve(targets.size());
+  for (const auto &t : targets) primary.emplace_back(t.sig);
+  auto found = resolve(primary);
+
+  struct RetryEntry {
+    const SigTarget *target;
+    std::string tailSig;
+  };
+  std::vector<RetryEntry> retries;
+  std::vector<std::string> tailSigs;
+  for (const auto &t : targets) {
+    if (const auto it = found.find(t.sig); it != found.end() && it->second) continue;
+    if (t.tail && t.tail[0] == '\0') continue;
+    std::string tail = t.tail ? std::string(t.tail) : signatureTail(t.sig, t.tailOffset);
+    if (tail.empty()) continue;
+    tailSigs.push_back(tail);
+    retries.push_back({&t, std::move(tail)});
+  }
+  if (!tailSigs.empty()) {
+    const auto tailFound = resolve(tailSigs);
+    for (const auto &r : retries) {
+      const auto it = tailFound.find(r.tailSig);
+      if (it != tailFound.end() && it->second > r.target->tailOffset) {
+        found[r.target->sig] = it->second - r.target->tailOffset;
+        if (fellBack) fellBack->emplace_back(r.target->name);
+      }
+    }
+  }
+  return found;
+}
+
+// True for the 3-instruction `adrp x0, #page; add x0, x0, #imm; ret` leaf used by BlockRegistry right before BlockLookupByName.
+inline bool looksLikeAdrpAddRet(const uint32_t insns[3]) {
+  return (insns[0] & 0x9F00001Fu) == 0x90000000u && (insns[1] & 0xFFC003FFu) == 0x91000000u && insns[2] == 0xD65F03C0u;
 }
 
 }  // namespace bematica::game

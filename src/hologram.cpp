@@ -1013,30 +1013,50 @@ bool install(pl::log::Logger &log, std::string &error) {
   struct Want {
     const char *name, *sig;
     void **out;
-    bool optional = false;  // the hologram still works without it
+    bool optional = false;       // the hologram still works without it
+    const char *tail = nullptr;  // verified unique tail starting at +tailOffset (1.26.70.3), used if another mod hooked the prologue
+    uintptr_t tailOffset = 16;
   };
+  // Verified unique +16 tails on MC 1.26.70.3 when the game.hpp signature minus its first 16 bytes is too short to be unique.
+  constexpr const char *kTessBeginTail =
+      "FD 03 00 91 08 60 4A 39 09 54 49 39 08 01 09 2A 28 0E 00 35 F3 03 00 AA";
+  constexpr const char *kTessColorTail =
+      "21 08 24 1E 42 08 24 1E 63 08 24 1E 08 00 38 1E 29 00 38 1E 4A 00 38 1E 6B 00 38 1E EC 02 00 37";
+  constexpr const char *kTessVertexTail =
+      "FC 6F 06 A9 FA 67 07 A9 F8 5F 08 A9 F6 57 09 A9 F4 4F 0A A9 FD 43 01 91 5B D0 3B D5 68 17 40 F9 E8 17 00 F9";
+  constexpr const char *kBlockLookupTail =
+      "FF 03 07 D1 FD 7B 17 A9 FC C3 00 F9 F8 5F 19 A9 F6 57 1A A9 F4 4F 1B A9 FD C3 05 91 58 D0 3B D5 F3 03 00 AA E0 43 00 91";
   void *renderLevel = nullptr;
   void *origSlot = nullptr;
   const Want wants[] = {
-      {"LevelHitResult", sig::LevelHitResult, &gLevel.function, true},           // aiming at ghosts, the looked-at block
-      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function, true},  // seeing which blocks are built
-      {"RenderLevel", sig::RenderLevel, &renderLevel},
-      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin)},
-      {"TessellatorColor", sig::TessellatorColor, reinterpret_cast<void **>(&gColor)},
-      {"TessellatorVertex", sig::TessellatorVertex, reinterpret_cast<void **>(&gVertex)},
+      {"LevelHitResult", sig::LevelHitResult, &gLevel.function, true, "", 0},  // 8-byte leaf; no prologue fallback
+      {"BlockSourceSetBlock", sig::BlockSourceSetBlock, &gSource.function, true},
+      {"RenderLevel", sig::RenderLevel, &renderLevel, false, sig::RenderLevelTail, sig::RenderLevelTailOffset},
+      {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin), false, kTessBeginTail, 16},
+      {"TessellatorColor", sig::TessellatorColor, reinterpret_cast<void **>(&gColor), false, kTessColorTail, 16},
+      {"TessellatorVertex", sig::TessellatorVertex, reinterpret_cast<void **>(&gVertex), false, kTessVertexTail, 16},
       {"RenderMeshImmediately", sig::RenderMeshImmediately, reinterpret_cast<void **>(&gRenderMesh)},
       {"BlockSourceGetBlock", sig::BlockSourceGetBlock, reinterpret_cast<void **>(&gGetBlock)},
-      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry)},
-      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup)},
+      {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry), false, "", 0},
+      {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup), false, kBlockLookupTail, 16},
   };
-  // One pass over the game for all signatures.
-  std::vector<std::string> sigs;
-  for (const auto &w : wants) sigs.emplace_back(w.sig);
-  sigs.emplace_back(sig::RenderLevelTail);
-  auto found = pl::memory::resolveSignatures(sigs, "libminecraftpe.so");
-  if (!found[sig::RenderLevel] && found[sig::RenderLevelTail]) {
-    found[sig::RenderLevel] = found[sig::RenderLevelTail] - sig::RenderLevelTailOffset;
-    log.info("BE-Matica: RenderLevel was already hooked by another mod, hooking on top of it");
+  // One pass over the game for all signatures, then a single fallback pass only for any hooked prologue that missed.
+  std::vector<SigTarget> targets;
+  targets.reserve(std::size(wants));
+  for (const auto &w : wants) targets.push_back({w.name, w.sig, w.tail, w.tailOffset});
+  std::vector<std::string> fellBack;
+  auto found = resolveWithPrologueFallback(
+      targets, [](const std::vector<std::string> &sigs) { return pl::memory::resolveSignatures(sigs, "libminecraftpe.so"); }, &fellBack);
+  for (const std::string &name : fellBack)
+    log.info("BE-Matica: {} was already hooked by another mod, resolved via prologue-free tail", name);
+  // BlockRegistry sits 12 bytes before BlockLookupByName and its signature overlaps BlockLookupByName's prologue.
+  if (!found[sig::BlockRegistry] && found[sig::BlockLookupByName] > 12) {
+    uint32_t insns[3]{};
+    const uintptr_t cand = found[sig::BlockLookupByName] - 12;
+    if (safeRead(reinterpret_cast<const void *>(cand), insns, sizeof(insns)) && looksLikeAdrpAddRet(insns)) {
+      found[sig::BlockRegistry] = cand;
+      log.info("BE-Matica: BlockRegistry recovered at BlockLookupByName - 12");
+    }
   }
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
