@@ -138,4 +138,42 @@ inline bool looksLikeAdrpAddRet(const uint32_t insns[3]) {
   return (insns[0] & 0x9F00001Fu) == 0x90000000u && (insns[1] & 0xFFC003FFu) == 0x91000000u && insns[2] == 0xD65F03C0u;
 }
 
+// Extracts the 5 helpers (isBusy, Tessellator::end, Mesh::render(slot0), ~Mesh, Tessellator::clear) from the
+// ARM64 machine code of slot-0 renderMeshImmediately by scanning its BL instructions up to the first `ret` and
+// anchoring against the signature-verified `expectedTessEnd` and `expectedMeshDtor` targets (no hardcoded offsets).
+struct RenderMeshTexHelpers {
+  uintptr_t tessBusy = 0;
+  uintptr_t tessEnd = 0;
+  uintptr_t meshRender = 0;
+  uintptr_t meshDtor = 0;
+  uintptr_t tessClear = 0;
+};
+inline bool decodeRenderMeshTexBls(uintptr_t fnAddr, const uint32_t *insns, size_t count, uintptr_t expectedTessEnd,
+                                   uintptr_t expectedMeshDtor, RenderMeshTexHelpers &out) {
+  out = {};
+  if (!fnAddr || !insns || !expectedTessEnd || !expectedMeshDtor) return false;
+  struct Call {
+    size_t index;
+    uintptr_t target;
+  };
+  std::vector<Call> bls;
+  for (size_t i = 0; i < count; ++i) {
+    const uint32_t w = insns[i];
+    if (w == 0xD65F03C0u) break;  // ret: stop before unwind/cleanup epilogue
+    if ((w & 0xFC000000u) == 0x94000000u) {
+      const int64_t imm = static_cast<int64_t>(static_cast<int32_t>(w << 6) >> 6) * 4;
+      bls.push_back({i, static_cast<uintptr_t>(static_cast<int64_t>(fnAddr + i * 4) + imm)});
+    }
+  }
+  for (size_t k = 2; k + 3 < bls.size(); ++k) {
+    if (bls[k].target != expectedTessEnd || bls[k + 2].target != expectedMeshDtor) continue;
+    // Verify the first BL is Tessellator::isBusy by checking it is immediately tested with `tbnz w0, #0, ...`.
+    const size_t busyIdx = bls[0].index;
+    if (busyIdx + 1 >= count || (insns[busyIdx + 1] & 0xFFF8001Fu) != 0x37000000u) continue;
+    out = {bls[0].target, bls[k].target, bls[k + 1].target, bls[k + 2].target, bls[k + 3].target};
+    return true;
+  }
+  return false;
+}
+
 }  // namespace bematica::game

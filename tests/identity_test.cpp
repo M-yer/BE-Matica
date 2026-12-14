@@ -89,6 +89,33 @@ void testPrologueFallback() {
   const uint32_t regLeaf[3] = {0xB001E880u, 0x9109A000u, 0xD65F03C0u};
   const uint32_t badLeaf[3] = {0xB001E880u, 0x9109A000u, 0xD503201Fu};
   assert(looksLikeAdrpAddRet(regLeaf) && !looksLikeAdrpAddRet(badLeaf));
+
+  // Structural BL extractor for slot-0 renderMeshImmediately (actual 1.26.70.3 BL layout + shifted layout).
+  auto encodeBl = [](uintptr_t pc, uintptr_t dst) -> uint32_t {
+    const int64_t diff = (static_cast<int64_t>(dst) - static_cast<int64_t>(pc)) / 4;
+    return 0x94000000u | (static_cast<uint32_t>(diff) & 0x03FFFFFFu);
+  };
+  const uintptr_t fn = 0x0ad0c18c;
+  const uintptr_t busy = 0x0a1c81f8, helper = 0x0ad0bd8c, tessEnd = 0x0a1ca29c;
+  const uintptr_t meshRender = 0x117219d8, meshDtor = 0x11720548, tessClear = 0x0a1c7c98;
+  uint32_t code[64];
+  for (auto &w : code) w = 0xD503201Fu;  // NOP
+  code[16] = encodeBl(fn + 16 * 4, busy);
+  code[17] = 0x370002E0u;  // tbnz w0, #0, ...
+  code[18] = encodeBl(fn + 18 * 4, helper);
+  code[26] = encodeBl(fn + 26 * 4, tessEnd);
+  code[35] = encodeBl(fn + 35 * 4, meshRender);
+  code[37] = encodeBl(fn + 37 * 4, meshDtor);
+  code[39] = encodeBl(fn + 39 * 4, tessClear);
+  code[50] = 0xD65F03C0u;  // ret
+  RenderMeshTexHelpers h{};
+  assert(decodeRenderMeshTexBls(fn, code, std::size(code), tessEnd, meshDtor, h));
+  assert(h.tessBusy == busy && h.tessEnd == tessEnd && h.meshRender == meshRender && h.meshDtor == meshDtor &&
+         h.tessClear == tessClear);
+  // Rejects mismatched TessellatorEnd or missing tbnz guard.
+  assert(!decodeRenderMeshTexBls(fn, code, std::size(code), tessEnd + 4, meshDtor, h));
+  code[17] = 0xD503201Fu;
+  assert(!decodeRenderMeshTexBls(fn, code, std::size(code), tessEnd, meshDtor, h));
 }
 }  // namespace
 

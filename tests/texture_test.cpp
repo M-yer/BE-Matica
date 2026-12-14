@@ -279,6 +279,16 @@ void testCache() {
   TextureAtlas other;
   CHECK(!loadAtlas(path, gAtlas->stamp + "x", other));  // another game build: rebuild
   CHECK(!loadAtlas(path + ".missing", gAtlas->stamp, other));
+  // Empty / corrupt atlas cache must be rejected even if the stamp matches.
+  TextureAtlas empty;
+  empty.stamp = gAtlas->stamp;
+  empty.width = empty.height = 16;
+  empty.rgba.assign(16 * 16 * 4, 0);
+  CHECK(saveAtlas(empty, path));
+  CHECK(!loadAtlas(path, empty.stamp, other));
+  // Split-APK archive stamps must not depend on directory_iterator order.
+  CHECK(archiveStamp(std::vector<std::string>{"/a/base.apk", "/a/split_arm64.apk"}) ==
+        archiveStamp(std::vector<std::string>{"/a/split_arm64.apk", "/a/base.apk"}));
   std::remove(path.c_str());
 }
 
