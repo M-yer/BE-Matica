@@ -208,6 +208,14 @@ bool tap(float x, float y) {
   return true;
 }
 
+bool drag(float x0, float y0, float x1, float y1) {
+  if (!gTouch) return false;
+  gTouch({0, 0, x0, y0});
+  for (int i = 1; i <= 6; ++i) gTouch({2, 0, x0 + (x1 - x0) * i / 6.0f, y0 + (y1 - y0) * i / 6.0f});
+  gTouch({1, 0, x1, y1});
+  return true;
+}
+
 bool tapControl(bematica::MaterialsPanel &p, const char *key, const char *value = nullptr) {
   for (const auto &c : p.controls_)
     if (std::string_view(c.key) == key && (!value || std::string_view(c.value) == value)) return tap(c.x + c.w / 2, c.y + c.h / 2);
@@ -260,6 +268,9 @@ int main(int argc, char **argv) {
   tap(panel.x_ + panel.w_ * 0.4f, panel.listTop_ + panel.itemH_ * 1.5f);
   snap(panel, dir, "blocks" + mode);
   if (wantSkin) {
+    // Scroll down one row so spruce_stairs (row 3) is inside the 3-row viewport before tapping its ⋯ button.
+    const float sx = panel.x_ + panel.w_ * 0.4f;
+    drag(sx, panel.listBottom_ - panel.row_, sx, panel.listBottom_ - panel.row_ - panel.itemH_ * 1.5f);
     tapControl(panel, "_sub", "spruce_stairs");
     panel.onText({"spruce"});
     snap(panel, dir, "substitute");
