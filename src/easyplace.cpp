@@ -1126,7 +1126,9 @@ const void *placementDetour(void *blockType, void *actor, const BlockPos *pos, u
 void runPaste(void *serverPlayer);
 
 uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
-  const uint64_t result = gServerTickOrig.load(std::memory_order_acquire)(self, a1, a2, a3);
+  ServerTickFn orig;
+  while (!(orig = gServerTickOrig.load(std::memory_order_acquire))) std::this_thread::yield();
+  const uint64_t result = orig(self, a1, a2, a3);
   if (isServerPlayer(self)) {
     gServerSeenMs.store(nowMs(), std::memory_order_relaxed);
     runPaste(self);

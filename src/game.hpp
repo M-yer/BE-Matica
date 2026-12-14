@@ -77,11 +77,12 @@ constexpr const char *ItemStackFromBlock =
 // so the Block ctor above yields an empty stack for them. The bl is kept exact, like in the Block ctor.
 constexpr const char *ItemStackFromName =
     "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA D6 F9 FF 97 ? ? ? ?";
-// ServerPlayer's override of Player vtable slot 0xC8; runs on the server thread, `this` is the ServerPlayer
+// ServerPlayer's override of Player vtable slot 0xC8 (0xecdbe48 on 1.26.70.3; vtables 0x13d8fb80 / 0x13d93820).
+// Runs on the server thread, `this` is the ServerPlayer. Masked-16 fallback also matches uniquely on 1.26.70.3.
 constexpr const char *ServerPlayerTick =
     "FF C3 03 D1 FD 7B 0A A9 F9 5B 00 F9 F8 5F 0C A9 F6 57 0D A9 F4 4F 0E A9 FD 83 02 91 58 D0 3B D5 F3 03 00 AA 00 20 00 91 08 17 40 F9 A8 83 1F F8 ? ? ? ? ? ? ? ? E0 03 13 AA";
 // Player::getPlayerGameType(): reads ActorGameTypeComponent from the ECS (-1 if absent); 5 (default) is resolved
-// through the Level's vtable slot 0x468. 0 survival, 1 creative, 2 adventure, 6 spectator.
+// through the Level's vtable slot 0x470 (1.26.70.3). 0 survival, 1 creative, 2 adventure, 6 spectator.
 constexpr const char *PlayerGameType =
     "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA 00 20 00 91 ? ? ? ? 1F 14 00 71";
 // Returns the global block registry (the getter sits right before BlockLookupByName)
@@ -152,6 +153,11 @@ constexpr const char *MeshValid = "09 A0 45 A9 08 01 09 CB 69 55 95 52 08 FD 42 
 // Builds a texture holder through x8 (variant at +0x10, index at +0x28).
 constexpr const char *TextureVariantWrap =
     "FF 03 01 D1 FD 7B 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 43 00 91 55 D0 3B D5 F3 03 08 AA A8 16 40 F9 F4 03 13 AA E8 07 00 F9 08 00 80 12 56 18 40 B9";
+// Virtual identity signatures statically verified on 1.26.70.3 via .rela.dyn:
+// - LevelHitResult (0xfc381ec): vtable slot 0xA80 on ClientLevel, ServerLevel, and Level (3/3 refs).
+// - DimensionIdentity (0x104796cc): vtable slot 0x28 on Dimension subclasses (5 refs).
+// - PlayerInventoryIdentity (0xfadb6c8): vtable slot 0x8 (deleting dtor) on PlayerInventory (1 ref).
+// - InventorySetItem (0xfafedb8): vtable slot 0x68 thunk on Inventory (1 ref; getItem at 0x40).
 constexpr const char *LevelHitResult =
     "00 E8 40 F9 C0 03 5F D6 00 E8 40 F9 ? ? ? ? FD 7B BD A9 F6 57 01 A9";
 constexpr const char *DimensionIdentity =
