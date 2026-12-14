@@ -7,9 +7,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -65,5 +68,22 @@ std::shared_ptr<const Structure> applySubstitutions(const std::shared_ptr<const 
 // Powered repeaters, comparators, unlit torches and lit lamps become the form their item places (see itemmap::placedForm),
 // so they count, match the held item and get oriented like the rest. The comparator's lit bit is cleared with it.
 void unpowerBlocks(Structure &s);
+
+// Thread-safe rolling on-device log file (e.g. bematica.log next to settings.txt). Rotates to <path>.1 at maxBytes.
+class FileLog {
+public:
+  void open(const std::filesystem::path &path, size_t maxBytes = 256u << 10);
+  void write(char level, std::string_view message);
+  void close();
+  std::filesystem::path path() const;
+
+private:
+  void rotateLocked();
+  mutable std::mutex mu_;
+  std::filesystem::path path_;
+  size_t maxBytes_ = 256u << 10;
+  size_t written_ = 0;
+  std::ofstream out_;
+};
 
 }  // namespace bematica

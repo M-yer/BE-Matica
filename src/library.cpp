@@ -4,6 +4,9 @@
 #include "litematic.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <fstream>
 #include <new>
 #include <system_error>
@@ -212,6 +215,65 @@ void unpowerBlocks(Structure &s) {
     for (size_t k = 0; k < entry.states.keys.size(); ++k)
       if (entry.states.keys[k] == "output_lit_bit") entry.states.items[k].i = 0;
   }
+}
+
+void FileLog::open(const fs::path &path, size_t maxBytes) {
+  std::lock_guard lock(mu_);
+  if (out_.is_open()) out_.close();
+  path_ = path;
+  maxBytes_ = std::max<size_t>(maxBytes, 128);
+  std::error_code ec;
+  if (path_.has_parent_path()) fs::create_directories(path_.parent_path(), ec);
+  const auto existing = fs::file_size(path_, ec);
+  written_ = ec ? 0 : static_cast<size_t>(existing);
+  if (written_ >= maxBytes_) rotateLocked();
+  else out_.open(path_, std::ios::binary | std::ios::app);
+}
+
+void FileLog::rotateLocked() {
+  if (out_.is_open()) out_.close();
+  if (path_.empty()) return;
+  fs::path backup = path_;
+  backup += ".1";
+  std::error_code ec;
+  fs::remove(backup, ec);
+  fs::rename(path_, backup, ec);
+  written_ = 0;
+  out_.open(path_, std::ios::binary | std::ios::trunc);
+}
+
+void FileLog::write(char level, std::string_view message) {
+  std::lock_guard lock(mu_);
+  if (path_.empty()) return;
+  if (!out_.is_open()) out_.open(path_, std::ios::binary | std::ios::app);
+  if (!out_.is_open()) return;
+  const auto now = std::chrono::system_clock::now();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm tm{};
+  localtime_r(&tt, &tm);
+  char prefix[40];
+  const int n = std::snprintf(prefix, sizeof prefix, "%04d-%02d-%02d %02d:%02d:%02d.%03d [%c] ", tm.tm_year + 1900,
+                              tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                              static_cast<int>(ms < 0 ? ms + 1000 : ms), level);
+  const size_t lineBytes = (n > 0 ? static_cast<size_t>(n) : 0) + message.size() + 1;
+  if (written_ > 0 && written_ + lineBytes > maxBytes_) rotateLocked();
+  if (!out_.is_open()) return;
+  if (n > 0) out_.write(prefix, n);
+  out_.write(message.data(), static_cast<std::streamsize>(message.size()));
+  out_.put('\n');
+  out_.flush();
+  written_ += lineBytes;
+}
+
+void FileLog::close() {
+  std::lock_guard lock(mu_);
+  if (out_.is_open()) out_.close();
+}
+
+fs::path FileLog::path() const {
+  std::lock_guard lock(mu_);
+  return path_;
 }
 
 }  // namespace bematica

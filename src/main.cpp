@@ -85,6 +85,8 @@ public:
     structuresDir_ = appStorageDir() / "BE-Matica" / "structures";
     std::error_code ec;
     fs::create_directories(structuresDir_, ec);
+    fileLog_.open(structuresDir_.parent_path() / "bematica.log");
+    logInfo("BE-Matica " + ctx.info().version + " enabled (built " __DATE__ " " __TIME__ ", target MC " BEMATICA_GAME ")");
     loadLauncherConfig(ctx.configDir() / "config.json");
 
     bool ok = mm::ModuleBuilder(kModule, "BE-Matica")
@@ -141,7 +143,8 @@ public:
     });
     hologram::setVerifyListener([this](const verify::Counts &counts, size_t total) { panel_.setVerify(counts, total); });
     const auto surface = mm::getHudSurfaceSize();
-    ctx.logger().info("BE-Matica: HUD surface {}x{}", surface.width, surface.height);
+    logInfo("HUD surface " + std::to_string(static_cast<int>(surface.width)) + "x" +
+            std::to_string(static_cast<int>(surface.height)));
 
     loadSettings();
     panel_.setScope(scopeVisible_);
@@ -200,7 +203,9 @@ public:
           easyPlaceOk_ = ok;
           if (!ok) {
             status_ = "Easy Place unavailable: " + error;
-            ctx_->logger().warn("BE-Matica: {}", status_);
+            logWarn(status_);
+          } else {
+            logInfo("Easy Place hooks installed");
           }
           publishLocked();
         });
@@ -211,7 +216,9 @@ public:
         unsupported_ = "This BE-Matica needs Minecraft " BEMATICA_GAME;
         status_ = "The hologram can't start: this BE-Matica is made for Minecraft " BEMATICA_GAME
                   ". On Minecraft 1.26.66 use BE-Matica v0.1.3 beta 4 instead. (" + error + ")";
-        ctx_->logger().warn("BE-Matica: {}", status_);
+        logWarn(status_);
+      } else {
+        logInfo("Hologram hooks installed");
       }
       publishLocked();
     });
@@ -220,7 +227,8 @@ public:
     std::lock_guard lock(mu_);
     scanLocked();
     publishLocked();
-    ctx.logger().info("BE-Matica enabled, structures folder: {}", structuresDir_.string());
+    logInfo("ready: structures=" + structuresDir_.string() + ", style=" + kPanelStyles[panelStyle_] +
+            ", files=" + std::to_string(files_.size()));
     return true;
   }
 
@@ -248,15 +256,27 @@ public:
     mm::unregisterModule(kControlsModule);
     mm::unregisterModule(kLookModule);
     ctx.logger().info("BE-Matica disabled");
+    fileLog_.write('I', "BE-Matica disabled");
+    fileLog_.close();
     return true;
   }
 
 private:
+  void logInfo(std::string_view msg) {
+    if (ctx_) ctx_->logger().info("BE-Matica: {}", msg);
+    fileLog_.write('I', msg);
+  }
+  void logWarn(std::string_view msg) {
+    if (ctx_) ctx_->logger().warn("BE-Matica: {}", msg);
+    fileLog_.write('W', msg);
+  }
+
   void onSetting(std::string_view key, std::string_view value) {
     if (key == "map_picture") return pickPicture();
     if (key == "import") return importFile();
     std::lock_guard lock(mu_);
     if (publishing_) return;  // the launcher echoing values from the page we are setting
+    fileLog_.write('I', "setting " + std::string(key) + "=" + std::string(value));
     if (key == "oreui_open") {
       status_ = oreui::open(schemaJson_) ? "" : "The Ore UI menu needs the LeviDDUI mod and an open world";
       publishLocked();
@@ -530,6 +550,11 @@ private:
     schema.node(N{.id = "lookat", .key = "lookat", .category = "settings", .title = "Look-at info",
                   .description = "Name the block under the crosshair, and what the structure wants in its place.",
                   .type = T::Toggle, .defaultValue = "true", .currentValue = flag(lookOn_), .hasCurrentValue = true});
+    const std::string logPath = fileLog_.path().string();
+    if (!logPath.empty())
+      schema.node(N{.id = "logfile", .category = "settings", .title = "Log file",
+                    .description = logPath.size() > 8 && logPath.starts_with("/sdcard/") ? logPath.substr(8) : logPath,
+                    .section = "Diagnostics", .type = T::Info});
     if (loadedName_.empty()) return;
     static constexpr const char *kAxes[][2] = {{"origin_x", "X"}, {"origin_y", "Y"}, {"origin_z", "Z"}};
     for (int k = 0; k < 3; ++k)
@@ -796,7 +821,7 @@ private:
     std::string error;
     if (!loadStructureFile(structurePathLocked(name), s, error)) {
       status_ = "Failed to load " + name + ": " + error;
-      ctx_->logger().warn("BE-Matica: {}", status_);
+      logWarn(status_);
       return;
     }
     showLocked(name, std::move(s), view, origin);
@@ -822,7 +847,7 @@ private:
     if (keep) hologram::setOrigin(origin ? *origin : origin_);
     saveSettingsLocked();
     syncLayerLocked();
-    ctx_->logger().info("BE-Matica: loaded {} ({})", name, sizeText(*loaded_));
+    logInfo("loaded " + name + " (" + sizeText(*loaded_) + ")");
   }
 
   // loaded_ = the structure as read, with every substitution applied in order (shares original_ when none are active).
@@ -1373,6 +1398,7 @@ private:
   }
 
   pl::mod::ModContext *ctx_ = nullptr;
+  FileLog fileLog_;
   MaterialsPanel panel_;
   LookCard waila_;
   bool lookOn_ = true;

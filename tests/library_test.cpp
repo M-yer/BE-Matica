@@ -58,6 +58,21 @@ int main() {
   assert(origPtr->palette[0].name == "minecraft:stone");
   assert(subPtr->palette[0].name == "minecraft:cobblestone");
 
+  // Rolling on-device log file: writes timestamped lines and rotates at maxBytes (BUG-09).
+  {
+    const fs::path logPath = root / "bematica.log";
+    bematica::FileLog log;
+    log.open(logPath, 200);
+    for (int i = 0; i < 12; ++i) log.write('I', "startup line " + std::to_string(i) + " payload");
+    log.close();
+    assert(fs::exists(logPath));
+    assert(fs::exists(root / "bematica.log.1"));
+    assert(fs::file_size(logPath) <= 200);
+    std::ifstream in(logPath);
+    std::string content((std::istreambuf_iterator<char>(in)), {});
+    assert(content.find("[I] startup line 11 payload") != std::string::npos);
+  }
+
   fs::remove_all(root);
   std::puts("Library tests passed");
 }
