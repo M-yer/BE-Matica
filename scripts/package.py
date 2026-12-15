@@ -30,3 +30,8 @@ with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         json.loads((config / name).read_text())
         z.write(config / name, "config/" + name)
 print(f"Packed {out} ({out.stat().st_size} bytes)")
+# LeviLauncher also imports the same archive as .mcmod (manifest.json at root, type preload-native).
+if out.suffix == ".levipack":
+    mcmod = out.with_suffix(".mcmod")
+    mcmod.write_bytes(out.read_bytes())
+    print(f"Packed {mcmod}")
