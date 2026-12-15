@@ -209,3 +209,20 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
   - Full `scripts/test.sh` (with `BEMATICA_DEPS` and `NDK` set): all 16 host tests pass (`substitute_test`, `mcstructure_test`, `capture_test` 131k cells in 17 ms, `library_test` 131k blocks / 50k placed in 1 ms, `orient_test`, `itemmap_test`, `skin_test`, `help_test`, `identity_test`, `verify_test`, `easyplace_test`, `panel_test`, `litematic_test`, `texture_test` + `atlas_dump`, `glquads_test` on real Mesa GLES3, `oreui_test`, `mapart_test` 2x2 staircase + Stucki in 41 ms).
   - `scripts/preview.sh`: passed cleanly with 0 `WARN: no control _sub` warnings across Minecraft, Ore UI, and fallback previews.
 - Next: install `release/BE-Matica.levipack` on test phone (MC 1.26.70.3, LeviLauncher 1.7.7) and execute Phone Checks P1–P11 in `BUGS.md`.
+
+## 2026-12-15 Lead review of the merged branch (Claude; NOT pushed / NOT phone-tested)
+- Re-verified HEAD: `./agent-build.sh` 0 warnings, levipack packed; `scripts/test.sh` (BEMATICA_DEPS + NDK set) all suites pass
+  (only third-party nlohmann `-Wmaybe-uninitialized` noise in the host texture build); sigscan (`../Magnet/tools/sigscan.py
+  src/game.hpp .../mcpe-1.26.70.3/libminecraftpe.so`): 41/41 match exactly once. BE-Matica has no tools/sigscan.py of its own.
+- Reviewed `4de1beb..HEAD`: both merges only conflicted in BUGS.md / scripts/test.sh (no code conflict hunks). Cross-group
+  `BlockSource_vtSetBlock` already reconciled in `e17f711`. Printer gating unchanged (`printer && (localWorld || printer_servers)`),
+  server-thread helpers gated on `localWorld()`. Material worker: copies only shared_ptr/own state, lock order mod mu_ -> panel mu_
+  consistent (panel runs its callback after releasing its lock).
+- Fixed: `PasteRecheck::tick` copied the whole `hologram::placedCells()` set (every built cell, under the hologram lock) on every
+  due server tick: ~800 copies of a 100k set after a big paste. Now one snapshot per pass.
+- Noted, not changed: `serverTickDetour` spin-waits until the trampoline is stored (hangs instead of null-call if a hook lib ever
+  returns failure after patching); hologram Block*/state caches assume block registry stays for the game lifetime (cleared on each
+  full check, like the existing familyOf/clearType caches).
+- PHONE-TEST.md: one ordered session (A settings/log, B local creative world: capture rig -> panel -> verifier -> Easy Place/paste
+  -> textured -> large files/map art -> FPS, C remote server, D mod coexistence + restart, E optional 1.26.66) covering all 19
+  fix-untested rows. Next: run it on the phone, then flip BUGS.md rows.
