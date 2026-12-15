@@ -101,6 +101,7 @@ public:
     structureKey_ = nullptr;
     cells_.clear();
     retry_.clear();
+    placed_.clear();
   }
 
   bool active() const { return active_; }
@@ -124,11 +125,12 @@ public:
     const int64_t dueAt = pass_ == 1 ? pass1AtMs_ : pass2AtMs_;
     if (nowMs < dueAt) return 0;
 
-    const auto placed = getPlaced();
+    // One snapshot per pass, not per tick: the set holds every built cell (100k+), copied under the hologram lock.
+    if (cursor_ == 0) placed_ = getPlaced();
     size_t sent = 0;
     while (cursor_ < cells_.size() && sent < maxBatch) {
       const uint64_t key = cells_[cursor_++];
-      if (placed.count(key) > 0) continue;
+      if (placed_.count(key) > 0) continue;
       const auto c = unpackWorld(key);
       checkPlaced(c[0], c[1], c[2]);
       if (pass_ == 1) retry_.push_back(key);
@@ -159,6 +161,7 @@ private:
   View view_{};
   std::vector<uint64_t> cells_;
   std::vector<uint64_t> retry_;
+  std::unordered_set<uint64_t> placed_;
 };
 
 // Capabilities gated by whether this device runs the world's server (singleplayer/host) vs a remote server/Realm.
