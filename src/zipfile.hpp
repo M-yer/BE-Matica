@@ -37,4 +37,7 @@ private:
 // libraries). Empty when the process has no such mapping.
 std::vector<std::string> gameArchiveCandidates();
 
+// Minecraft version from the mapped game APK, or empty when unavailable.
+std::string gameVersion();
+
 }  // namespace bematica
