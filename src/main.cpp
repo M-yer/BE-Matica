@@ -5,12 +5,14 @@
 #include "hologram.hpp"
 #include "textured.hpp"
 #include "library.hpp"
+#include "session_log.hpp"
 #include "litematic.hpp"
 #include "materials_panel.hpp"
 #include "mapart.hpp"
 #include "oreui.hpp"
 #include "skin.hpp"
 #include "waila.hpp"
+#include "zipfile.hpp"
 
 #include <pl/Input.hpp>
 #include <pl/Mod.hpp>
@@ -78,7 +80,16 @@ public:
   }
 
   bool load(pl::mod::ModContext &ctx) {
-    ctx.logger().info("BE-Matica {} loaded (built {} {})", ctx.info().version, __DATE__, __TIME__);
+    auto property = [](const char *name) {
+      char value[PROP_VALUE_MAX]{};
+      return std::string(__system_property_get(name, value) ? value : "unknown");
+    };
+    const auto mc = gameVersion();
+    const auto dir = ctx.modRootPath().empty() ? appStorageDir() / "BE-Matica" : ctx.dataDir();
+    sessionLog().open(dir / "bematica.log",
+                      "BE-Matica " + ctx.info().version + "\nMinecraft: " + (mc.empty() ? "unknown (target " BEMATICA_GAME ")" : mc) +
+                      "\nModel: " + property("ro.product.model") + "\nAndroid: " + property("ro.build.version.release"));
+    logMessage(ctx.logger(), 'I', "BE-Matica {} loaded (built {} {})", ctx.info().version, __DATE__, __TIME__);
     return true;
   }
 
@@ -89,7 +100,6 @@ public:
     structuresDir_ = appStorageDir() / "BE-Matica" / "structures";
     std::error_code ec;
     fs::create_directories(structuresDir_, ec);
-    fileLog_.open(structuresDir_.parent_path() / "bematica.log");
     logInfo("BE-Matica " + ctx.info().version + " enabled (built " __DATE__ " " __TIME__ ", target MC " BEMATICA_GAME ")");
     loadLauncherConfig(ctx.configDir() / "config.json");
 
@@ -109,7 +119,7 @@ public:
                     onSetting(key, value);
                   })
                   .registerModule();
-    if (!ok) ctx.logger().warn("BE-Matica: menu registration failed");
+    if (!ok) logMessage(ctx.logger(), 'W', "BE-Matica: menu registration failed");
     ok = mm::ModuleBuilder(kControlsModule, "BE-Matica Controls")
              .description("Floating control panel: move, rotate, layer controls and the block list.")
              .modId(ctx.id())
@@ -121,14 +131,14 @@ public:
                syncPanelLocked();
              })
              .registerModule();
-    if (!ok) ctx.logger().warn("BE-Matica: controls module registration failed");
+    if (!ok) logMessage(ctx.logger(), 'W', "BE-Matica: controls module registration failed");
     ok = mm::ModuleBuilder(kLookModule, "BE-Matica Look-at")
              .description("Card naming the block under the crosshair.")
              .modId(ctx.id())
              .defaultEnabled(true)
              .hideInHudEditor(true)
              .registerModule();
-    if (!ok) ctx.logger().warn("BE-Matica: look-at module registration failed");
+    if (!ok) logMessage(ctx.logger(), 'W', "BE-Matica: look-at module registration failed");
     waila_.init(kLookModule);
     panel_.init(kControlsModule, ctx.id(), [this](std::string_view key, std::string_view value) {
       if (std::lock_guard lock(mu_); !unsupported_.empty()) return panel_.toast(unsupported_);  // not silently dead buttons
@@ -261,20 +271,21 @@ public:
     mm::unregisterModule(kModule);
     mm::unregisterModule(kControlsModule);
     mm::unregisterModule(kLookModule);
-    ctx.logger().info("BE-Matica disabled");
-    fileLog_.write('I', "BE-Matica disabled");
-    fileLog_.close();
+    logMessage(ctx.logger(), 'I', "BE-Matica disabled");
+    return true;
+  }
+
+  bool unload() {
+    sessionLog().close();
     return true;
   }
 
 private:
   void logInfo(std::string_view msg) {
-    if (ctx_) ctx_->logger().info("BE-Matica: {}", msg);
-    fileLog_.write('I', msg);
+    if (ctx_) logMessage(ctx_->logger(), 'I', "BE-Matica: {}", msg);
   }
   void logWarn(std::string_view msg) {
-    if (ctx_) ctx_->logger().warn("BE-Matica: {}", msg);
-    fileLog_.write('W', msg);
+    if (ctx_) logMessage(ctx_->logger(), 'W', "BE-Matica: {}", msg);
   }
 
   void onSetting(std::string_view key, std::string_view value) {
@@ -282,7 +293,13 @@ private:
     if (key == "import") return importFile();
     std::lock_guard lock(mu_);
     if (publishing_) return;  // the launcher echoing values from the page we are setting
-    fileLog_.write('I', "setting " + std::string(key) + "=" + std::string(value));
+    sessionLog().write('I', "setting " + std::string(key) + "=" + std::string(value));
+    if (key == "save_log") {
+      logStatus_ = sessionLog().save("/sdcard/Download");
+      panel_.toast(logStatus_);
+      publishLocked();
+      return;
+    }
     if (key == "oreui_open") {
       status_ = oreui::open(schemaJson_) ? "" : "The Ore UI menu needs the LeviDDUI mod and an open world";
       publishLocked();
@@ -558,11 +575,9 @@ private:
     schema.node(N{.id = "lookat", .key = "lookat", .category = "settings", .title = "Look-at info",
                   .description = "Name the block under the crosshair, and what the structure wants in its place.",
                   .type = T::Toggle, .defaultValue = "true", .currentValue = flag(lookOn_), .hasCurrentValue = true});
-    const std::string logPath = fileLog_.path().string();
-    if (!logPath.empty())
-      schema.node(N{.id = "logfile", .category = "settings", .title = "Log file",
-                    .description = logPath.size() > 8 && logPath.starts_with("/sdcard/") ? logPath.substr(8) : logPath,
-                    .section = "Diagnostics", .type = T::Info});
+    schema.node(N{.id = "save_log", .key = "save_log", .category = "settings", .title = "Save log to Downloads",
+                  .description = logStatus_.empty() ? "Save recent sessions for a bug report (up to 512 KB)." : logStatus_,
+                  .section = "Diagnostics", .type = T::Button});
     if (loadedName_.empty()) return;
     static constexpr const char *kAxes[][2] = {{"origin_x", "X"}, {"origin_y", "Y"}, {"origin_z", "Z"}};
     for (int k = 0; k < 3; ++k)
@@ -782,7 +797,7 @@ private:
           }
         }
       }
-      if (!status_.empty()) ctx_->logger().info("BE-Matica import: {}", status_);
+      if (!status_.empty()) logMessage(ctx_->logger(), 'I', "BE-Matica import: {}", status_);
       publishLocked();
     });
     if (!started) {
@@ -798,7 +813,7 @@ private:
     const auto json = nlohmann::json::parse(in, nullptr, false);
     if (json.is_object() && json.value("structure_folder", nlohmann::json()).is_string())
       folderDir_ = json["structure_folder"].get<std::string>();
-    ctx_->logger().info("BE-Matica: structure folder from launcher settings: '{}'", folderDir_.string());
+    logMessage(ctx_->logger(), 'I', "BE-Matica: structure folder from launcher settings: '{}'", folderDir_.string());
   }
 
   // False when the structure folder could not be read (status_ then says so).
@@ -810,7 +825,7 @@ private:
     for (const auto &p : paths_) files_.push_back(p.filename().string());
     if (unreadable.empty()) return true;
     status_ = "Can't read " + folderDir_.string() + ": check the path, and give LeviLauncher All files access";
-    ctx_->logger().warn("BE-Matica: {}", status_);
+    logMessage(ctx_->logger(), 'W', "BE-Matica: {}", status_);
     return false;
   }
 
@@ -856,7 +871,9 @@ private:
     if (keep) hologram::setOrigin(origin ? *origin : origin_);
     saveSettingsLocked();
     syncLayerLocked();
-    logInfo("loaded " + name + " (" + sizeText(*loaded_) + ")");
+    size_t blocks = 0;
+    for (const auto &m : materials_) blocks += m.count;
+    logInfo("Hologram loaded " + name + " (" + sizeText(*loaded_) + ", " + std::to_string(blocks) + " blocks)");
   }
 
   // loaded_ = the structure as read, with every substitution applied in order (shares original_ when none are active).
@@ -885,7 +902,7 @@ private:
     size_t now = 0;
     for (const auto &m : materials_)
       if (m.name == to) now = m.count;
-    ctx_->logger().info("BE-Matica: substitute {} -> {} ({} {} now)", from, to, now, to);
+    logMessage(ctx_->logger(), 'I', "BE-Matica: substitute {} -> {} ({} {} now)", from, to, now, to);
     panel_.toast(from + " \u2192 " + to);
   }
 
@@ -1097,7 +1114,7 @@ private:
     capturing_ = false;
     scanLocked();
     status_ = result;
-    ctx_->logger().info("BE-Matica capture: {}", result);
+    logMessage(ctx_->logger(), 'I', "BE-Matica capture: {}", result);
     panel_.toast(out.ok ? "Capture saved" : "Capture failed");
     publishLocked();
   }
@@ -1162,14 +1179,14 @@ private:
       panel_.toast("Tap any block while holding the replacement");
       easyplace::captureHeldOnce([this, from = std::string(value)](const std::string &item) {
         std::lock_guard lock(mu_);
-        ctx_->logger().info("BE-Matica: held block for {}: '{}'", from, item);
+        logMessage(ctx_->logger(), 'I', "BE-Matica: held block for {}: '{}'", from, item);
         if (item.empty()) return panel_.toast("Your hand was empty: nothing substituted");
         addSubLocked(from, item);
       });
     } else if (key == "sub_undo") {
       for (auto it = subs_.rbegin(); it != subs_.rend(); ++it)
         if (it->second == value) {
-          ctx_->logger().info("BE-Matica: undo substitute {} -> {}", it->first, it->second);
+          logMessage(ctx_->logger(), 'I', "BE-Matica: undo substitute {} -> {}", it->first, it->second);
           subs_.erase(std::next(it).base());
           break;
         }
@@ -1336,7 +1353,7 @@ private:
       schemaJson_ = std::move(next);
       if (pushLauncher) {
         publishing_ = true;
-        if (!mm::setConfigSchemaJson(kModule, schemaJson_)) ctx_->logger().warn("BE-Matica: settings page rejected");
+        if (!mm::setConfigSchemaJson(kModule, schemaJson_)) logMessage(ctx_->logger(), 'W', "BE-Matica: settings page rejected");
         publishing_ = false;
       }
       oreui::refresh(schemaJson_);
@@ -1472,7 +1489,7 @@ private:
   }
 
   pl::mod::ModContext *ctx_ = nullptr;
-  FileLog fileLog_;
+  std::string logStatus_;
   MaterialsPanel panel_;
   LookCard waila_;
   bool lookOn_ = true;
