@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "meta": {
+    "description": "Clean-room factual design tokens and measurements extracted from Minecraft Bedrock's shipped Ore UI (hbui) bundles.",
+    "binaryVersion": "1.26.70.3 (Android arm64 libminecraftpe.so)",
+    "assetPackVersion": "1.26.60.4 (split_install_pack.apk)",
+    "sources": [
+      "assets/assets/gui/dist/hbui/menus-theme-ed1e9065b019d5f4427f.css",
+      "assets/assets/gui/dist/hbui/gameplay-theme-922e7c15cd35326d4a6a.css",
+      "assets/assets/gui/dist/hbui/index-aa96eedc6c94fe36a35b.css",
+      "assets/assets/gui/dist/hbui/index-018f0e6740b840233f22.js",
+      "assets/assets/gui/dist/hbui/atlas.json",
+      "assets/assets/gui/dist/hbui/assets/*.png (pixel color and thickness measurements only)"
+    ],
+    "copyrightNote": "Measurements, numeric dimensions, and color values only. Contains no Mojang art, textures, or font files."
+  },
+  "scaling": {
+    "remPxFormula": "5 * guiScale",
+    "oreUnitRem": 0.2,
+    "oreUnitPxFormula": "1 * guiScale",
+    "base1ScalePxFormula": "max(floor(guiScale / 2), 0.5)",
+    "minBorderWidthPxFormula": "max(base1Scale, 1)",
+    "defaultGuiScale": 2,
+    "examples": {
+      "guiScale1": { "remPx": 5, "oreUnitPx": 1, "base1ScalePx": 0.5, "minBorderWidthPx": 1 },
+      "guiScale2": { "remPx": 10, "oreUnitPx": 2, "base1ScalePx": 1, "minBorderWidthPx": 1 },
+      "guiScale3": { "remPx": 15, "oreUnitPx": 3, "base1ScalePx": 1, "minBorderWidthPx": 1 },
+      "guiScale4": { "remPx": 20, "oreUnitPx": 4, "base1ScalePx": 2, "minBorderWidthPx": 2 }
+    },
+    "borderRadiusRem": 0
+  },
+  "palette": {
+    "neutrals": {
+      "white": "#ffffff",
+      "neutral20": "#e6e8eb",
+      "neutral20Hovered": "#f4f6f9",
+      "neutral30": "#d0d1d4",
+      "neutral40": "#b1b2b5",
+      "neutral50": "#8c8d90",
+      "neutral60": "#58585a",
+      "neutral70": "#48494a",
+      "neutral80": "#313233",
+      "neutral90": "#242425",
+      "neutral100": "#1e1e1f",
+      "black": "#000000",
+      "scrollbarThumb": "#aaaaaa"
+    },
+    "green": {
+      "tint": "#a0e081",
+      "bright": "#6cc349",
+      "primary": "#3c8527",
+      "primaryHovered": "#2a641c",
+      "primaryShadow": "#1d4d13"
+    },
+    "red": {
+      "tint": "#ff8080",
+      "destructive": "#ca3636",
+      "destructiveHovered": "#c02d2d",
+      "destructiveAlt": "#b62525",
+      "destructiveShadow": "#ad1d1d"
+    },
+    "yellowOrange": {
+      "noticeTint": "#ffe866",
+      "gold": "#e5c317",
+      "goldLight": "#ffd953",
+      "marketplacePrimary": "#ffc42b",
+      "notice": "#d3791f"
+    },
+    "blue": {
+      "informative": "#2e6be5",
+      "informativeTint": "#8cb3ff"
+    },
+    "purpleRealms": {
+      "tint": "#ac90f3",
+      "pinkTint": "#fb95e2",
+      "primary": "#7345e5",
+      "hovered": "#5d2cc6",
+      "shadow": "#4a1cac",
+      "overlay": "rgba(5, 0, 41, 0.5)"
+    },
+    "alpha": {
+      "black10": "rgba(0, 0, 0, 0.1)",
+      "black25": "rgba(0, 0, 0, 0.25)",
+      "black30": "rgba(0, 0, 0, 0.3)",
+      "black40": "rgba(0, 0, 0, 0.4)",
+      "black50": "rgba(0, 0, 0, 0.5)",
+      "black60": "rgba(0, 0, 0, 0.6)",
+      "black70": "rgba(0, 0, 0, 0.7)",
+      "black80": "rgba(0, 0, 0, 0.8)",
+      "white10": "rgba(255, 255, 255, 0.1)",
+      "white20": "rgba(255, 255, 255, 0.2)",
+      "white30": "rgba(255, 255, 255, 0.3)",
+      "white40": "rgba(255, 255, 255, 0.4)",
+      "white50": "rgba(255, 255, 255, 0.5)",
+      "white60": "rgba(255, 255, 255, 0.6)",
+      "white80": "rgba(255, 255, 255, 0.8)"
+    }
+  },
+  "roles": {
+    "neutral": {
+      "background": { "default": "#48494a", "hovered": "#58585a", "pressed": "#313233", "selected": "#313233", "disabled": "#b1b2b5" },
+      "text": { "regular": "#ffffff", "disabled": "#58585a", "dimmer": "#d0d1d4", "dimmest": "#b1b2b5" },
+      "icon": { "regular": "#ffffff", "disabled": "#58585a", "dimmer": "#d0d1d4", "dimmest": "#b1b2b5" },
+      "border": { "default": "#1e1e1f", "disabled": "#58585a" },
+      "shadow": { "default": "#313233", "disabled": "#8c8d90" },
+      "dropShadow": "rgba(0, 0, 0, 0.25)",
+      "specular": { "default": { "top": "rgba(255, 255, 255, 0.2)", "bottom": "rgba(255, 255, 255, 0.1)" } },
+      "bevel": { "default": { "top": "rgba(255, 255, 255, 0.1)", "bottom": "rgba(0, 0, 0, 0.3)" } },
+      "caret": "#6cc349",
+      "outline": "#ffffff",
+      "highlight": { "default": "transparent", "hovered": "rgba(0, 0, 0, 0.1)" },
+      "overlay": "rgba(0, 0, 0, 0.7)"
+    },
+    "neutral20": {
+      "background": { "default": "#e6e8eb", "hovered": "#f4f6f9", "pressed": "#d0d1d4" },
+      "text": { "regular": "#1e1e1f", "dimmest": "#d0d1d4" },
+      "shadow": { "default": "#b1b2b5" },
+      "outline": "#000000",
+      "specular": { "default": { "top": "#ffffff", "bottom": "rgba(255, 255, 255, 0.2)" } },
+      "bevel": { "default": { "top": "rgba(255, 255, 255, 0.1)", "bottom": "rgba(0, 0, 0, 0.3)" } }
+    },
+    "neutral50": {
+      "background": { "default": "#8c8d90", "hovered": "#b1b2b5", "pressed": "#58585a" },
+      "border": { "default": "#1e1e1f", "disabled": "#8c8d90" },
+      "icon": { "regular": "#8c8d90" },
+      "overlay": "rgba(0, 0, 0, 0.5)"
+    },
+    "neutral60": {
+      "background": { "default": "#58585a", "hovered": "#48494a", "pressed": "#313233", "disabled": "#48494a" },
+      "text": { "regular": "#ffffff", "disabled": "#b1b2b5" },
+      "icon": { "regular": "#ffffff", "disabled": "#b1b2b5" },
+      "border": { "default": "#1e1e1f", "disabled": "#8c8d90", "dimmest": "#8c8d90" }
+    },
+    "neutral80": {
+      "background": { "default": "#313233", "hovered": "#48494a", "selected": "#48494a", "pressed": "#242425" },
+      "text": { "regular": "#ffffff", "dimmer": "#d0d1d4", "dimmest": "#b1b2b5" },
+      "shadow": { "default": "#242425" },
+      "caret": "#6cc349",
+      "bevel": {
+        "default": { "top": "rgba(255, 255, 255, 0.1)", "bottom": "rgba(0, 0, 0, 0.4)" },
+        "hovered": { "top": "rgba(255, 255, 255, 0.1)", "bottom": "rgba(0, 0, 0, 0.4)" },
+        "selected": { "top": "rgba(0, 0, 0, 0.4)", "bottom": "rgba(255, 255, 255, 0.1)" },
+        "pressed": { "top": "rgba(0, 0, 0, 0.8)", "bottom": "rgba(255, 255, 255, 0.1)" }
+      },
+      "overlay": "rgba(0, 0, 0, 0.4)"
+    },
+    "neutral90": {
+      "background": { "default": "#242425" },
+      "shadow": { "default": "#1e1e1f" }
+    },
+    "neutral100": {
+      "background": { "default": "#1e1e1f" },
+      "text": { "regular": "#ffffff", "dimmer": "#d0d1d4", "dimmest": "#b1b2b5" }
+    },
+    "primary": {
+      "background": { "default": "#3c8527", "hovered": "#2a641c", "pressed": "#1d4d13" },
+      "text": { "regular": "#ffffff" },
+      "icon": { "regular": "#ffffff", "disabled": "#58585a" },
+      "border": { "default": "#1e1e1f" },
+      "shadow": { "default": "#1d4d13" },
+      "specular": {
+        "default": { "top": "rgba(255, 255, 255, 0.2)", "bottom": "rgba(255, 255, 255, 0.1)" },
+        "hovered": { "top": "rgba(255, 255, 255, 0.4)", "bottom": "rgba(255, 255, 255, 0.3)" }
+      }
+    },
+    "secondary": {
+      "background": { "default": "#d0d1d4", "hovered": "#b1b2b5", "pressed": "#b1b2b5" },
+      "text": { "regular": "#1e1e1f" },
+      "icon": { "regular": "#1e1e1f", "disabled": "#58585a" },
+      "border": { "default": "#1e1e1f" },
+      "shadow": { "default": "#58585a" },
+      "specular": {
+        "default": { "top": "rgba(255, 255, 255, 0.6)", "bottom": "rgba(255, 255, 255, 0.4)" },
+        "hovered": { "top": "rgba(255, 255, 255, 0.8)", "bottom": "rgba(255, 255, 255, 0.6)" }
+      }
+    },
+    "destructive": {
+      "background": { "default": "#ca3636", "hovered": "#c02d2d", "pressed": "#ad1d1d" },
+      "text": { "regular": "#ffffff" },
+      "icon": { "regular": "#ffffff" },
+      "border": { "default": "#1e1e1f" },
+      "shadow": { "default": "#ad1d1d" },
+      "specular": {
+        "default": { "top": "rgba(255, 255, 255, 0.2)", "bottom": "rgba(255, 255, 255, 0.1)" },
+        "hovered": { "top": "rgba(255, 255, 255, 0.5)", "bottom": "rgba(255, 255, 255, 0.4)" }
+      }
+    },
+    "realmsPrimary": {
+      "background": { "default": "#7345e5", "hovered": "#5d2cc6", "pressed": "#4a1cac", "disabled": "#b1b2b5" },
+      "text": { "regular": "#ffffff", "disabled": "#58585a" },
+      "border": { "default": "#1e1e1f", "disabled": "#58585a" },
+      "shadow": { "default": "#4a1cac", "disabled": "#8c8d90" },
+      "specular": {
+        "default": { "top": "rgba(208, 131, 255, 0.5)", "bottom": "rgba(182, 81, 245, 0.4)" },
+        "hovered": { "top": "rgba(208, 131, 255, 0.7)", "bottom": "rgba(182, 81, 245, 0.6)" }
+      }
+    }
+  },
+  "typography": {
+    "families": {
+      "heading": { "cssName": "Minecraft Ten v2", "apkAsset": "assets/assets/gui/dist/hbui/fonts/Minecraft-Ten-*.otf", "vanillaTtfFallback": "assets/assets/resource_packs/vanilla/font/minecraft-ten.ttf", "sdf": true },
+      "subHeading": { "cssName": "Minecraft Five v2", "apkAsset": "assets/assets/gui/dist/hbui/fonts/Minecraft-Five-*.otf", "pixelPerfectTtf": "assets/assets/gui/dist/hbui/fonts/MinecraftFiveV3-*.ttf", "sdf": true },
+      "ui": { "cssName": "Minecraft Seven v2", "apkAsset": "assets/assets/gui/dist/hbui/fonts/Minecraft-Seven-*.otf", "pixelPerfectAsset": "assets/assets/gui/dist/hbui/fonts/Minecraft-Seven-Pixel-Perfect-*.otf", "vanillaTtfFallback": "assets/assets/fonts/Mojangles.ttf", "sdf": true, "pixelPerfectSdf": false },
+      "body": { "cssName": "Noto Sans", "apkAsset": "assets/assets/gui/dist/hbui/fonts/NotoSansMerged-Regular-*.ttf", "boldAsset": "assets/assets/gui/dist/hbui/fonts/NotoSans-Bold-*.ttf", "sdf": true }
+    },
+    "fontSizesPxAtScale2": [10, 14, 16, 20, 24, 32, 48, 64],
+    "fontSizesRem": [1.0, 1.4, 1.6, 2.0, 2.4, 3.2, 4.8, 6.4],
+    "lineHeightsPxAtScale2": [20, 24, 28, 40, 60, 80],
+    "lineHeightsRem": [2.0, 2.4, 2.8, 4.0, 6.0, 8.0],
+    "letterSpacingsRem": [0.04, 0.08],
+    "bodyDefaultFontSizeRem": 1.6,
+    "uiLabel": { "fontFamily": "Minecraft Seven v2", "fontSizeRem": 1.6, "lineHeightRem": 2.0, "letterSpacingRem": 0.04, "textShadow": "none" },
+    "switchLabel": { "fontFamily": "Minecraft Ten v2", "fontSizeRem": 2.0, "lineHeightRem": 2.4, "letterSpacingRem": 0.04 }
+  },
+  "spacing": {
+    "scalePxAtScale2": [4, 8, 12, 16, 20, 24, 32, 64],
+    "scaleRem": [0.4, 0.8, 1.2, 1.6, 2.0, 2.4, 3.2, 6.4]
+  },
+  "components": {
+    "panel": {
+      "background": "#313233",
+      "wellBackground": "#242425",
+      "elevatedBackground": "#48494a",
+      "borderColor": "#1e1e1f",
+      "borderWidthRem": 0.2,
+      "elevatedControlPanel9SlicePx": { "size": [9, 11], "border": "#1e1e1f", "specular": "#5a5b5c", "face": "#48494a", "ledge": "#313233", "ledgeHeightUnits": 2 },
+      "modalMaxWidthRem": 47.6,
+      "modalPaddingRem": 1.6,
+      "modalOverlayColor": "rgba(0, 0, 0, 0.7)",
+      "dropShadowColor": "rgba(0, 0, 0, 0.25)"
+    },
+    "header": {
+      "minHeightRem": 4.0,
+      "tallHeightRem": 4.8,
+      "paddingXRem": 0.4,
+      "actionButtonSizeRem": [4.0, 4.0],
+      "actionIconSizeRem": [1.4, 1.4],
+      "dividerHeightRem": 0.2,
+      "background": "#48494a",
+      "dividerColor": "#1e1e1f",
+      "dropShadowColor": "rgba(0, 0, 0, 0.25)"
+    },
+    "button": {
+      "heightRem": 4.0,
+      "paddingXRem": 2.0,
+      "iconSizeRem": [2.4, 2.4],
+      "iconGapRem": 0.8,
+      "borderWidthRem": 0.2,
+      "specularWidthRem": 0.2,
+      "elevatedLedgeHeightRem": 0.4,
+      "pressedTranslateYRem": 0.4,
+      "borderImageSliceFlat": [2, 2, 2, 2],
+      "borderImageWidthFlatRem": [0.4, 0.4, 0.4, 0.4],
+      "borderImageSliceElevated": [2, 2, 4, 2],
+      "borderImageWidthElevatedRem": [0.4, 0.4, 0.8, 0.4],
+      "borderImageSliceElevatedFocused": [3, 3, 5, 3],
+      "borderImageWidthElevatedFocusedRem": [0.6, 0.6, 1.0, 0.6],
+      "borderImageSliceDisabledElevated": [1, 1, 3, 1],
+      "borderImageWidthDisabledElevatedRem": [0.2, 0.2, 0.6, 0.2],
+      "measuredBevelStrips": {
+        "primary": {
+          "default": { "border": "#1e1e1f", "top": "#639d52", "left": "#73a764", "face": "#3c8527", "bottomInner": "#50913d", "right": "#50913d", "ledge": "#1d4d13", "text": "#ffffff" },
+          "hovered": { "border": "#1e1e1f", "top": "#7fa277", "left": "#a6bea0", "face": "#2a641c", "bottomInner": "#6a9260", "right": "#6a9260", "ledge": "#1d4d13", "text": "#ffffff" },
+          "pressed": { "border": "#1e1e1f", "top": "#4a7142", "left": "#4a7142", "face": "#1d4d13", "bottomInner": "#345f2b", "right": "#345f2b", "ledge": null, "text": "#ffffff" }
+        },
+        "secondary": {
+          "default": { "border": "#1e1e1f", "top": "#e3e3e5", "left": "#eeeeef", "face": "#d0d1d4", "bottomInner": "#e3e3e5", "right": "#e3e3e5", "ledge": "#58585a", "text": "#1e1e1f" },
+          "hovered": { "border": "#1e1e1f", "top": "#e0e0e1", "left": "#f3f3f3", "face": "#b1b2b5", "bottomInner": "#e0e0e1", "right": "#e0e0e1", "ledge": "#58585a", "text": "#1e1e1f" },
+          "pressed": { "border": "#1e1e1f", "top": "#c1c1c4", "left": "#c1c1c4", "face": "#b1b2b5", "bottomInner": "#b9babc", "right": "#b9babc", "ledge": null, "text": "#1e1e1f" }
+        },
+        "neutral": {
+          "default": { "border": "#1e1e1f", "top": "#6d6d6e", "left": "#7b7c7d", "face": "#48494a", "bottomInner": "#5a5b5c", "right": "#5a5b5c", "ledge": "#313233", "text": "#ffffff" },
+          "hovered": { "border": "#1e1e1f", "top": "#9b9b9c", "left": "#b9b9b9", "face": "#58585a", "bottomInner": "#8a8a8b", "right": "#8a8a8b", "ledge": "#313233", "text": "#ffffff" },
+          "pressed": { "border": "#1e1e1f", "top": "#5a5b5c", "left": "#5a5b5c", "face": "#313233", "bottomInner": "#464747", "right": "#464747", "ledge": null, "text": "#ffffff" }
+        },
+        "destructive": {
+          "default": { "border": "#1e1e1f", "top": "#d55e5e", "left": "#d96e6e", "face": "#ca3636", "bottomInner": "#cf4a4a", "right": "#cf4a4a", "ledge": "#ad1d1d", "text": "#ffffff" },
+          "hovered": { "border": "#1e1e1f", "top": "#d98181", "left": "#e5a7a7", "face": "#c02d2d", "bottomInner": "#d36c6c", "right": "#d36c6c", "ledge": "#ad1d1d", "text": "#ffffff" },
+          "pressed": { "border": "#1e1e1f", "top": "#bd4a4a", "left": "#bd4a4a", "face": "#ad1d1d", "bottomInner": "#b53434", "right": "#b53434", "ledge": null, "text": "#ffffff" }
+        },
+        "disabled": {
+          "default": { "border": "#58585a", "top": "#b1b2b5", "left": "#b1b2b5", "face": "#b1b2b5", "bottomInner": "#b1b2b5", "right": "#b1b2b5", "ledge": "#8c8d90", "text": "#58585a" }
+        }
+      }
+    },
+    "toggle": {
+      "trackWidthRem": 6.0,
+      "trackHeightRem": 2.8,
+      "trackBorderWidthRem": 0.2,
+      "trackOnRole": "primary",
+      "trackOffRole": "neutral50",
+      "onFill": "#3c8527",
+      "offFill": "#8c8d90",
+      "borderColor": "#1e1e1f",
+      "thumbWidthRem": 3.2,
+      "thumbHeightRem": 3.2,
+      "thumbBorderWidthRem": 0.2,
+      "thumbBottomBevelHeightRem": 0.4,
+      "thumbBottomOffsetRem": -0.2,
+      "thumbRole": "secondary",
+      "thumbFace": "#d0d1d4",
+      "thumbLedge": "#58585a",
+      "thumbOffLeftRem": -0.2,
+      "thumbOnLeftRem": 2.6,
+      "onGlyphSizeRem": [0.2, 1.2],
+      "offGlyphSizeRem": [1.2, 1.2],
+      "animationMs": 250,
+      "animationTiming": "step-start"
+    },
+    "slider": {
+      "containerHeightRem": 3.2,
+      "containerMarginXRem": 1.6,
+      "trackHeightRem": 1.2,
+      "trackBorderWidthRem": 0.2,
+      "trackUnfilled": "#8c8d90",
+      "trackFilled": "#3c8527",
+      "trackBorderColor": "#1e1e1f",
+      "stepTickWidthRem": 0.2,
+      "thumbWidthRem": 3.2,
+      "thumbHeightRem": 3.2,
+      "thumbBorderWidthRem": 0.2,
+      "thumbBottomBevelHeightRem": 0.4,
+      "thumbRole": "secondary",
+      "thumbFace": "#d0d1d4",
+      "thumbLedge": "#58585a",
+      "transitionDurationSec": 0.3,
+      "transitionEasing": "cubic-bezier(0.39, 1.34, 0.66, 1.02)",
+      "dragTransitionDurationSec": 0.0
+    },
+    "tabs": {
+      "heightRem": 4.8,
+      "pressedOrSelectedHeightRem": 4.4,
+      "pressedOrSelectedMarginTopRem": 0.4,
+      "paddingXRem": 2.0,
+      "borderWidthRem": 0.2,
+      "overlapMarginRightRem": -0.2,
+      "topAccentStripHeightRem": 0.4,
+      "ledgeHeightRem": 0.4,
+      "borderImageSliceDefault": [2, 2, 4, 2],
+      "borderImageWidthDefaultRem": [0.4, 0.4, 0.8, 0.4],
+      "borderImageSlicePressed": [2, 2, 2, 2],
+      "borderImageWidthPressedRem": [0.4, 0.4, 0.4, 0.4],
+      "measuredBevelStrips": {
+        "default": { "border": "#1e1e1f", "top": "#6d6d6e", "left": "#7b7c7d", "face": "#48494a", "bottomInner": "#5a5b5c", "ledge": "#313233" },
+        "hovered": { "border": "#1e1e1f", "top": "#79797b", "left": "#878789", "face": "#58585a", "bottomInner": "#69696b", "ledge": "#313233" },
+        "selectedOrPressed": { "border": "#1e1e1f", "top": "#5a5b5c", "left": "#5a5b5c", "face": "#313233", "bottomInner": "#464747", "ledge": null }
+      }
+    },
+    "dropdown": {
+      "itemHeightRem": 4.8,
+      "itemPaddingXRem": 1.6,
+      "itemBorderWidthRem": 0.2,
+      "itemFontSizeRem": 1.6,
+      "itemLineHeightRem": 2.0,
+      "itemLetterSpacingRem": 0.04,
+      "iconSizeRem": [2.4, 2.4],
+      "iconMarginRightRem": 0.8,
+      "menuPaddingTopRem": 0.4,
+      "menuOffsetTopRem": -0.4,
+      "menuRole": "secondary",
+      "itemRole": "neutral60",
+      "menuZIndex": 9999
+    },
+    "textField": {
+      "minHeightRem": 4.8,
+      "fontSizeRem": 1.6,
+      "lineHeightRem": 2.8,
+      "paddingRem": { "top": 1.2, "right": 1.2, "bottom": 0.8, "left": 1.4 },
+      "borderWidthRem": { "top": 0.6, "right": 0.2, "bottom": 0.2, "left": 0.2 },
+      "borderImageSlice": [3, 1, 1, 1],
+      "textColor": "#ffffff",
+      "placeholderColor": "#b1b2b5",
+      "disabledColor": "#58585a",
+      "caretColor": "#6cc349",
+      "textShadow": "none",
+      "measuredBevelStrips": {
+        "neutral80": { "border": "#1e1e1f", "insetTopShadow": "#242425", "insetTopUnits": 2, "face": "#313233" },
+        "neutral90": { "border": "#1e1e1f", "insetTopShadow": "#1e1e1f", "insetTopUnits": 2, "face": "#242425" },
+        "disabled": { "border": "#58585a", "insetTopShadow": "#8c8d90", "insetTopUnits": 1, "face": "#b1b2b5" }
+      }
+    },
+    "scrollbar": {
+      "trackWidthRem": 0.8,
+      "trackRightInsetRem": 0.2,
+      "trackMarginYRem": 0.4,
+      "thumbWidthRem": 0.8,
+      "thumbDefaultHeightRem": 8.0,
+      "thumbColor": "#aaaaaa",
+      "horizontalHeightRem": 0.8,
+      "horizontalBottomInsetRem": 0.2
+    },
+    "focusRing": {
+      "widthRem": 0.2,
+      "darkSurfaceColor": "#ffffff",
+      "lightSurfaceColor": "#000000",
+      "glowBoxShadow": "0 0 0 0.2rem rgba(255, 255, 255, 0.8)",
+      "borderImageSlice": [1, 1, 1, 1],
+      "borderImageWidthRem": [0.2, 0.2, 0.2, 0.2]
+    }
+  }
+}
