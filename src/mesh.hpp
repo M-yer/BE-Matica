@@ -33,12 +33,14 @@ struct BlockCell {
 struct QuadUv {
   float uv[4][2];
   float shade;  // brightness of the face by its direction, like the game's own
+  bool tint = false;  // multiply grayscale textures by the block colour
 };
 
 struct MeshSection {
   Vec3f center{};
   uint32_t quadStart = 0, quadCount = 0;
   uint32_t lineStart = 0, lineCount = 0;
+  uint32_t partialStart = 0, partialCount = 0;
 };
 
 struct HologramMesh {
@@ -48,7 +50,10 @@ struct HologramMesh {
   std::vector<QuadUv> uvs;
   std::vector<Quad> quads;        // block faces, world coordinates (contiguous per section)
   std::vector<Line> lines;        // outline of the whole structure
-  std::vector<BlockCell> blocks;  // blocks with at least one visible face, for the textured view
+  // The native item tessellator can omit components or centre them like inventory items.
+  // Draw those from the shaped mesh alongside the native full blocks.
+  std::vector<BlockCell> blocks;
+  std::vector<uint32_t> partialQuads;  // indices into quads, grouped by section
   std::vector<Line> blockLines;   // edges of those blocks (shared edges once), for the outline style (contiguous per section)
   std::vector<MeshSection> sections;  // 16^3 spatial sections into `quads` and `blockLines`
 };
@@ -76,7 +81,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
 // quad/line budgets, so huge schematics stay smooth instead of submitting hundreds of draw calls every frame.
 void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f &cam, float quadRadius, float lineRadius,
                            size_t maxQuads, size_t maxLines, std::vector<uint32_t> &quadSections,
-                           std::vector<uint32_t> &lineSections);
+                           std::vector<uint32_t> &lineSections, bool partialOnly = false);
 
 inline uint64_t packWorld(int x, int y, int z) {
   return (static_cast<uint64_t>(static_cast<uint32_t>(x) & 0x1FFFFF) << 42) |

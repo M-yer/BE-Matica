@@ -16,6 +16,71 @@ bool isEmpty(const std::string &name) {
   return name == "minecraft:air" || name == "minecraft:structure_void";
 }
 
+// Palette-local bounds in sixteenths. Only whole cubes occlude their neighbours.
+struct Shape {
+  Vec3f lo{0, 0, 0}, hi{16, 16, 16};
+  bool cube = true, dust = false;
+
+  bool flat() const { return lo.y == hi.y; }
+};
+
+Shape shapeOf(const BlockState &block) {
+  std::string_view name = block.name;
+  if (name.starts_with("minecraft:")) name.remove_prefix(10);
+  else if (name.find(':') != name.npos) return {};
+  auto state = [&](const char *key) -> const nbt::Tag & {
+    static const nbt::Tag empty;
+    if (auto t = block.states.get(key)) return *t;
+    if (auto t = block.states.get(std::string("minecraft:") + key)) return *t;
+    return empty;
+  };
+  auto compass = [](std::string_view s) {
+    if (s == "north") return 2;
+    if (s == "south") return 3;
+    if (s == "west") return 4;
+    if (s == "east") return 5;
+    return s.starts_with("down") ? 0 : 1;
+  };
+  // facing_direction points away from the support. The near end must touch it.
+  auto mounted = [](int facing, float width, float height, float depth) -> Shape {
+    const float a = 8 - width / 2, b = 8 - height / 2;
+    switch (facing) {
+    case 0: return {{a, 16 - depth, b}, {16 - a, 16, 16 - b}, false};
+    case 2: return {{a, b, 16 - depth}, {16 - a, 16 - b, 16}, false};
+    case 3: return {{a, b, 0}, {16 - a, 16 - b, depth}, false};
+    case 4: return {{16 - depth, b, a}, {16, 16 - b, 16 - a}, false};
+    case 5: return {{0, b, a}, {depth, 16 - b, 16 - a}, false};
+    default: return {{a, 0, b}, {16 - a, depth, 16 - b}, false};
+    }
+  };
+  if (name.ends_with("_button")) {
+    const auto &f = state("facing_direction");
+    return mounted(f.type == nbt::Type::String ? compass(f.s) : int(f.i), 6, 4, state("button_pressed_bit").i ? 1 : 2);
+  }
+  if (name == "lever") {
+    const auto &dir = state("lever_direction").s;
+    return dir.ends_with("east_west") ? mounted(compass(dir), 8, 6, 6) : mounted(compass(dir), 6, 8, 6);
+  }
+  if (name == "tripwire_hook") {
+    constexpr int facing[] = {3, 4, 2, 5};
+    return mounted(facing[state("direction").i & 3], 6, 8, 6);
+  }
+  if (name == "torch" || name.ends_with("_torch")) {
+    // Unlike buttons, torch_facing_direction names the supporting wall.
+    const int wall = compass(state("torch_facing_direction").s);
+    return wall >= 2 ? mounted(wall ^ 1, 3, 10, 4) : mounted(1, 3, 3, 10);
+  }
+  if (name == "repeater" || name.ends_with("_repeater") || name == "comparator" || name.ends_with("_comparator"))
+    return mounted(1, 16, 16, 2);
+  if (name == "daylight_detector" || name == "daylight_detector_inverted")
+    return mounted(1, 16, 16, 6);
+  if (name.ends_with("_pressure_plate")) return {{1, 0.5f, 1}, {15, 0.5f, 15}, false};
+  const bool dust = name == "redstone_wire" || name == "redstone_dust" || name == "redstone";
+  if (dust || name == "rail" || name.ends_with("_rail") || name == "trip_wire" || name == "tripwire")
+    return {{0, 0.25f, 0}, {16, 0.25f, 16}, false, dust};
+  return {};
+}
+
 // Stable pastel color per block name (FNV-1a hash into hue).
 void tint(const std::string &name, float &r, float &g, float &b) {
   uint32_t h = 2166136261u;
@@ -39,7 +104,7 @@ void tint(const std::string &name, float &r, float &g, float &b) {
 
 // Corners of each face of the unit cube at (x, y, z), counter-clockwise seen from outside.
 constexpr int kDir[6][3] = {{0, 1, 0}, {0, -1, 0}, {0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}};
-constexpr float kCorner[6][4][3] = {
+constexpr int kCorner[6][4][3] = {
     {{0, 1, 0}, {0, 1, 1}, {1, 1, 1}, {1, 1, 0}},  // up
     {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1}},  // down
     {{0, 0, 0}, {0, 1, 0}, {1, 1, 0}, {1, 0, 0}},  // north (-z)
@@ -74,10 +139,13 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
 
   std::vector<uint8_t> solid(s.volume(), 0);
   std::vector<std::array<float, 3>> colors(s.palette.size());
+  std::vector<Shape> shapes(s.palette.size());
   std::vector<uint8_t> paletteEmpty(s.palette.size(), 0);
   for (size_t k = 0; k < s.palette.size(); ++k) {
     paletteEmpty[k] = isEmpty(s.palette[k].name) ? 1 : 0;
-    tint(s.palette[k].name, colors[k][0], colors[k][1], colors[k][2]);
+    shapes[k] = shapeOf(s.palette[k]);
+    if (shapes[k].dust) colors[k] = {1, 0.1f, 0.1f};
+    else tint(s.palette[k].name, colors[k][0], colors[k][1], colors[k][2]);
   }
 
   // Texture of a face by palette entry and world face, looked up once.
@@ -136,7 +204,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
           const auto c = cellOf(x, y, z);
           if (placed->count(packWorld(c[0], c[1], c[2]))) continue;
         }
-        solid[i] = 1;
+        solid[i] = shapes[idx].cube ? 1 : 2;
       }
     }
 
@@ -172,6 +240,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
         const int ex = std::min(bx + kSec, sx), ey = std::min(by + kSec, sy), ez = std::min(bz + kSec, sz);
         const uint32_t qStart = static_cast<uint32_t>(mesh.quads.size());
         const uint32_t lStart = static_cast<uint32_t>(mesh.blockLines.size());
+        const uint32_t pStart = static_cast<uint32_t>(mesh.partialQuads.size());
         bool hitLimit = false;
         for (int x = bx; x < ex && !hitLimit; ++x)
           for (int y = by; y < ey && !hitLimit; ++y)
@@ -180,12 +249,18 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
               if (!solid[i]) continue;
               const int32_t pal = layer0[i];
               const auto &c = colors[pal];
+              const Shape &shape = shapes[pal];
+              auto vertex = [&](int a, int b, int d) {
+                return toWorld(x + (a ? shape.hi.x : shape.lo.x) / 16,
+                               y + (b ? shape.hi.y : shape.lo.y) / 16,
+                               z + (d ? shape.hi.z : shape.lo.z) / 16);
+              };
               bool exposed = false;
               const std::array<int, 3> cell = cellOf(x, y, z);
-              for (int f = 0; f < 6; ++f) {
+              for (int f = 0; f < (shape.flat() ? 1 : 6); ++f) {
                 const int nx = x + kDir[f][0], ny = y + kDir[f][1], nz = z + kDir[f][2];
                 const bool inside = nx >= 0 && ny >= 0 && nz >= 0 && nx < sx && ny < sy && nz < sz;
-                if (inside && solid[s.index(nx, ny, nz)]) continue;
+                if (shape.cube && inside && solid[s.index(nx, ny, nz)] == 1) continue;
                 if (mesh.quads.size() >= maxQuads) {
                   hitLimit = true;
                   break;
@@ -194,14 +269,16 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                 for (int k = 0; k < 4; ++k) {
                   // Mirroring flips the winding; reverse the corners so faces still point outward.
                   const int c4 = view.mirror ? 3 - k : k;
-                  q.v[k] = toWorld(x + kCorner[f][c4][0], y + kCorner[f][c4][1], z + kCorner[f][c4][2]);
+                  q.v[k] = vertex(kCorner[f][c4][0], kCorner[f][c4][1], kCorner[f][c4][2]);
                 }
                 q.r = c[0], q.g = c[1], q.b = c[2];
+                if (!shape.cube) mesh.partialQuads.push_back(static_cast<uint32_t>(mesh.quads.size()));
                 mesh.quads.push_back(q);
                 if (textures) {
                   const Face wf = worldFaces[f];
                   const FaceTexture *ft = faceTexture(pal, wf);
                   QuadUv uv{};
+                  uv.tint = shape.dust;
                   uv.shade = kShade[static_cast<int>(wf)];
                   for (int k = 0; k < 4; ++k) {
                     if (!ft) {
@@ -209,8 +286,10 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                       continue;
                     }
                     float a, b;
-                    faceCoords(wf, std::round(q.v[k].x - cell[0]), std::round(q.v[k].y - cell[1]),
-                               std::round(q.v[k].z - cell[2]), a, b);
+                    // Map the whole tile to the model, even when both edges lie in the same half-cell.
+                    const auto &v = kCorner[f][view.mirror ? 3 - k : k];
+                    faceCoords(wf, 0.5f + ux * (v[0] - 0.5f) + vx * (v[2] - 0.5f), v[1],
+                               0.5f + uz * (v[0] - 0.5f) + vz * (v[2] - 0.5f), a, b);
                     ft->uv(a, b, uv.uv[k][0], uv.uv[k][1]);
                   }
                   mesh.uvs.push_back(uv);
@@ -226,19 +305,24 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                 };
                 for (const auto &e : kCanon) {
                   const int gx = x + e[0], gy = y + e[1], gz = z + e[2], ax = e[3];
-                  if (markEdge(gx, gy, gz, ax)) {
+                  if (!shape.cube) {
+                    if (shape.flat() && (ax == 1 || e[1])) continue;
+                    mesh.blockLines.push_back({vertex(e[0], e[1], e[2]),
+                                               vertex(e[0] + (ax == 0), e[1] + (ax == 1), e[2] + (ax == 2))});
+                  } else if (markEdge(gx, gy, gz, ax)) {
                     mesh.blockLines.push_back(
                         {toWorld(gx, gy, gz), toWorld(gx + (ax == 0), gy + (ax == 1), gz + (ax == 2))});
                   }
                 }
               }
-              if (exposed) mesh.blocks.push_back({cell[0], cell[1], cell[2], pal});
+              if (exposed && shape.cube) mesh.blocks.push_back({cell[0], cell[1], cell[2], pal});
               if (hitLimit) break;
             }
         const uint32_t qCount = static_cast<uint32_t>(mesh.quads.size()) - qStart;
         const uint32_t lCount = static_cast<uint32_t>(mesh.blockLines.size()) - lStart;
         if (qCount || lCount) {
-          mesh.sections.push_back({toWorld(0.5f * (bx + ex), 0.5f * (by + ey), 0.5f * (bz + ez)), qStart, qCount, lStart, lCount});
+          mesh.sections.push_back({toWorld(0.5f * (bx + ex), 0.5f * (by + ey), 0.5f * (bz + ez)), qStart, qCount,
+                                   lStart, lCount, pStart, static_cast<uint32_t>(mesh.partialQuads.size()) - pStart});
         }
         if (hitLimit) goto outline;
       }
@@ -264,7 +348,7 @@ outline:
 
 void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f &cam, float quadRadius, float lineRadius,
                            size_t maxQuads, size_t maxLines, std::vector<uint32_t> &quadSections,
-                           std::vector<uint32_t> &lineSections) {
+                           std::vector<uint32_t> &lineSections, bool partialOnly) {
   quadSections.clear();
   lineSections.clear();
   if (sections.empty()) return;
@@ -284,9 +368,10 @@ void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f
   size_t qUsed = 0, lUsed = 0;
   for (const auto &[d2, idx] : cand) {
     const auto &sec = sections[idx];
-    if (sec.quadCount && d2 <= qMax2 && qUsed < maxQuads) {
+    const auto count = partialOnly ? sec.partialCount : sec.quadCount;
+    if (count && d2 <= qMax2 && qUsed < maxQuads) {
       quadSections.push_back(idx);
-      qUsed += sec.quadCount;
+      qUsed += count;
     }
     if (sec.lineCount && d2 <= lMax2 && lUsed < maxLines) {
       lineSections.push_back(idx);

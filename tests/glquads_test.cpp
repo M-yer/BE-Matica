@@ -310,6 +310,29 @@ void testChain(const TextureAtlas &atlas) {
   View mirrored;
   mirrored.mirror = true;
 
+  // Look straight down at dust and a rail. The grayscale dust must be tinted red,
+  // and transparent pixels between the tracks must still show the background.
+  Structure circuit;
+  circuit.size = {2, 1, 1};
+  circuit.palette = {block("minecraft:redstone_wire"), block("minecraft:rail")};
+  circuit.layers[0] = {0, 1};
+  TextureResolver resolver(atlas, true);
+  auto mesh = buildMesh(circuit, {}, plain, 100, nullptr, &resolver);
+  const float top[16] = {1, 0, 0, 0, 0, 0, -1, 0, 0, -2, 0, 0, -1, 1, 0, 1};
+  Target target;
+  target.clear();
+  CHECK(glquads::draw(mesh, {}, {}, top, 1.0f));
+  int red = 0, track = 0;
+  for (int y = 2; y < kSize; y += 4)
+    for (int x = 1; x < kSize; x += 2) {
+      uint8_t p[4];
+      target.pixel(x, y, p);
+      if (x < kSize / 2) red += p[0] > 2 * p[1] && p[0] > 2 * p[2];
+      else track += p[0] || p[1] || p[2];
+    }
+  CHECK(red > 0 && red < 256);
+  CHECK(track > 0 && track < 256);
+
   const BlockState northFurnace = block("minecraft:furnace", {{"facing_direction", I(2)}});
   CHECK(faceMatchesTile(atlas, northFurnace, plain, Face::North, tile("furnace_front_off")));
   CHECK(faceMatchesTile(atlas, northFurnace, plain, Face::East, tile("furnace_side")));

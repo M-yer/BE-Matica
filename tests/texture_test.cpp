@@ -318,6 +318,21 @@ int main(int argc, char **argv) {
   gAtlas = &atlas;
   CHECK(atlas.width == 1024 && atlas.height <= 4096);
 
+  CHECK(is(block("minecraft:powered_repeater"), Face::Up, "repeater_up", 1));
+  CHECK(is(block("minecraft:unpowered_repeater"), Face::Up, "repeater_up"));
+  CHECK(is(block("minecraft:powered_comparator"), Face::Up, "comparator_up", 1));
+  CHECK(is(block("minecraft:unpowered_comparator"), Face::Up, "comparator_up"));
+  CHECK(is(block("minecraft:oak_button"), Face::Up, "planks"));
+  CHECK(is(block("minecraft:oak_pressure_plate"), Face::Up, "planks"));
+  CHECK(is(block("minecraft:daylight_detector"), Face::Up, "daylight_detector_top", 0));
+  CHECK(is(block("minecraft:daylight_detector_inverted"), Face::Up, "daylight_detector_top", 1));
+  CHECK(is(block("minecraft:trip_wire"), Face::Up, "trip_wire"));
+  CHECK(is(block("minecraft:redstone_wire"), Face::Up, "redstone_dust_cross"));
+  CHECK(is(block("minecraft:rail"), Face::Up, "rail_normal"));
+  CHECK(quarterTurn(block("minecraft:rail", {{"rail_direction", I(1)}}), Face::Up));
+  CHECK(is(block("minecraft:rail", {{"rail_direction", I(6)}}), Face::Up, "rail_normal_turned"));
+  CHECK(is(block("minecraft:golden_rail", {{"rail_data_bit", I(1)}}), Face::Up, "rail_golden_powered"));
+  CHECK(is(block("minecraft:golden_rail"), Face::Up, "rail_golden"));
   testTransformsOfFaces();
   testSimpleBlocks();
   testLogs();
