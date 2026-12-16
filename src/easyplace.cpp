@@ -8,7 +8,7 @@
 #include "mesh.hpp"
 #include "orient.hpp"
 
-#include <pl/Logger.hpp>
+#include "session_log.hpp"
 #include <fmt/format.h>
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
@@ -89,7 +89,7 @@ template <typename... Args> void trace(fmt::format_string<Args...> f, Args &&...
   static thread_local std::string last;
   std::string line = fmt::format(f, std::forward<Args>(args)...);
   if (!gLog || line == last) return;
-  gLog->info("{}", line);
+  logMessage(*gLog, 'I', "{}", line);
   last = std::move(line);
 }
 thread_local bool tInside = false;  // our own calls into buildBlock pass straight through
@@ -393,7 +393,7 @@ struct Context {
 // Everything Easy Place needs about the player and world, or false to leave the tap to the game.
 bool contextFail(const char *step) {
   static std::atomic_bool logged{false};
-  if (!logged.exchange(true) && gLog) gLog->info("EasyPlace context failed at '{}'", step);
+  if (!logged.exchange(true) && gLog) logMessage(*gLog, 'I', "EasyPlace context failed at '{}'", step);
   return false;
 }
 
@@ -1749,18 +1749,18 @@ template <size_t N> void hookPlacement(pl::log::Logger &log, const char *name, c
   const auto found = pl::memory::resolveSignatures(std::vector<std::string>{signature}, "libminecraftpe.so");
   const auto it = found.find(signature);
   if (it == found.end() || !it->second) {
-    log.warn("BE-Matica: {} not found, native facing of that block family disabled", name);
+    logMessage(log, 'W', "BE-Matica: {} not found, native facing of that block family disabled", name);
     return;
   }
   void *target = reinterpret_cast<void *>(it->second + offset), *origSlot = nullptr;
   if (pl::memory::hook(target, reinterpret_cast<void *>(&placementDetour<N>), &origSlot) != 0 || !origSlot) {
-    log.warn("BE-Matica: could not hook {}, native facing of that block family disabled", name);
+    logMessage(log, 'W', "BE-Matica: could not hook {}, native facing of that block family disabled", name);
     return;
   }
   gPlacementOrig[N].store(reinterpret_cast<PlacementFn>(origSlot), std::memory_order_release);
   gPlacementTarget[N] = target;
   gFacingHooks.fetch_or(bit);
-  log.info("BE-Matica: {} at {:#x}", name, it->second + offset);
+  logMessage(log, 'I', "BE-Matica: {} at {:#x}", name, it->second + offset);
 }
 
 void installFacingHooks(pl::log::Logger &log) {
@@ -1819,7 +1819,7 @@ bool install(pl::log::Logger &log, std::string &error) {
     const std::vector<std::string> one{masked};
     if (const auto again = pl::memory::resolveSignatures(one, "libminecraftpe.so"); again.count(masked) && again.at(masked)) {
       found[w.sig] = again.at(masked);
-      log.info("BE-Matica: {} was already hooked by another mod, hooking on top of it", w.name);
+      logMessage(log, 'I', "BE-Matica: {} was already hooked by another mod, hooking on top of it", w.name);
     }
   }
   for (const auto &w : wants) {
@@ -1834,7 +1834,7 @@ bool install(pl::log::Logger &log, std::string &error) {
                           w.out == reinterpret_cast<void **>(&gSetBlock) || w.out == reinterpret_cast<void **>(&gMakeCtx) ||
                           w.out == reinterpret_cast<void **>(&gStateByName);
     if ((it == found.end() || !it->second) && optional) {
-      log.warn("BE-Matica: {} not found, {} disabled", w.name,
+      logMessage(log, 'W', "BE-Matica: {} not found, {} disabled", w.name,
                w.out == reinterpret_cast<void **>(&gSelectSlot) ? "auto-select"
                : w.out == &useOn ? "auto-sneak"
                : w.out == reinterpret_cast<void **>(&gSetBlock) || w.out == reinterpret_cast<void **>(&gMakeCtx) ||
@@ -1848,7 +1848,7 @@ bool install(pl::log::Logger &log, std::string &error) {
       return false;
     }
     *w.out = reinterpret_cast<void *>(it->second);
-    log.info("BE-Matica: {} at {:#x}", w.name, it->second);
+    logMessage(log, 'I', "BE-Matica: {} at {:#x}", w.name, it->second);
   }
   void *origSlot = nullptr;
   if (pl::memory::hook(build, reinterpret_cast<void *>(&buildBlockDetour), &origSlot) != 0 || !origSlot) {
@@ -1871,7 +1871,7 @@ bool install(pl::log::Logger &log, std::string &error) {
       gUseOnOrig.store(reinterpret_cast<UseItemOnFn>(origSlot), std::memory_order_release);
       gUseOnTarget = useOn;
     } else {
-      log.warn("BE-Matica: could not hook UseItemOn, auto-sneak disabled");
+      logMessage(log, 'W', "BE-Matica: could not hook UseItemOn, auto-sneak disabled");
     }
   }
   if (serverTick) {
@@ -1880,7 +1880,7 @@ bool install(pl::log::Logger &log, std::string &error) {
       gServerTickOrig.store(reinterpret_cast<ServerTickFn>(origSlot), std::memory_order_release);
       gServerTickTarget = serverTick;
     } else {
-      log.warn("BE-Matica: could not hook ServerPlayerTick, inventory-move disabled");
+      logMessage(log, 'W', "BE-Matica: could not hook ServerPlayerTick, inventory-move disabled");
     }
   }
   return true;

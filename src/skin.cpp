@@ -4,7 +4,11 @@
 #include "skin_core.hpp"
 #include "zipfile.hpp"
 
+#ifdef __ANDROID__
+#include "session_log.hpp"
+#else
 #include <android/log.h>
+#endif
 #include <plutovg.h>
 
 #include <algorithm>
@@ -45,7 +49,11 @@ std::set<std::string> gRegistered;  // overlay image ids already handed over
 int gBoxImages = 0;
 constexpr int kMaxBoxImages = 256;  // box sizes are few; the cap only guards against a runaway layout
 
+#ifdef __ANDROID__
+constexpr auto info = androidInfo;
+#else
 void info(const char *fmt, const char *what) { __android_log_print(ANDROID_LOG_INFO, "BE-Matica", fmt, what); }
+#endif
 
 bool readImage(const ResourcePack &pack, const std::string &path, Image &out) {
   std::vector<uint8_t> bytes;
