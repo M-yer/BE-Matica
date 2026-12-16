@@ -208,7 +208,8 @@ bool uploadMesh(const HologramMesh &m, const Vec3f &base) {
     const Quad &q = m.quads[i];
     const QuadUv &uv = m.uvs[i];
     const bool tex = uv.uv[0][0] >= 0;
-    const float r = tex ? 1.0f : q.r, g = tex ? 1.0f : q.g, b = tex ? 1.0f : q.b;
+    const bool tint = !tex || uv.tint;
+    const float r = tint ? q.r : 1.0f, g = tint ? q.g : 1.0f, b = tint ? q.b : 1.0f;
     const uint32_t first = static_cast<uint32_t>(verts.size());
     for (int k = 0; k < 4; ++k)
       verts.push_back({q.v[k].x - base.x, q.v[k].y - base.y, q.v[k].z - base.z, tex ? uv.uv[k][0] : -1.0f, tex ? uv.uv[k][1] : 0.0f,

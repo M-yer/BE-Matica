@@ -120,6 +120,15 @@ std::string_view canonicalName(std::string_view name) {
   constexpr std::string_view prefix = "minecraft:";
   if (name.substr(0, prefix.size()) == prefix) name.remove_prefix(prefix.size());
   // Newer block names that blocks.json still lists under their old ones.
+  if (name == "trip_wire" || name == "tripwire") return "tripWire";
+  if (name == "redstone" || name == "redstone_dust") return "redstone_wire";
+  if (name == "powered_rail") return "golden_rail";
+  if (name == "repeater") return "unpowered_repeater";
+  if (name == "comparator") return "unpowered_comparator";
+  if (name == "oak_button") return "wooden_button";
+  if (name == "oak_pressure_plate") return "wooden_pressure_plate";
+  if (name == "piston_arm_collision") return "pistonArmCollision";
+  if (name == "sticky_piston_arm_collision") return "stickyPistonArmCollision";
   if (name == "grass_block") return "grass";
   if (name == "iron_chain") return "chain";
   if (name == "sea_lantern") return "seaLantern";
@@ -165,6 +174,24 @@ bool TextureResolver::resolve(const BlockState &block, Face face, int rotation, 
     orient::transformState(name, "pillar_axis", v, rotation, mirror);
     if (v.isText && v.s == "x") R = rotateTo(Face::Up, Face::East);
     else if (v.isText && v.s == "z") R = rotateTo(Face::Up, Face::South);
+  } else if (name == "rail" || endsWith(name, "_rail")) {
+    // The pack stores the curve / powered picture on top and the ordinary track below.
+    const int rail = readState(block.states, "rail_direction", v) ? orient::detail::turnRail(v.i, rotation, mirror)
+                                                                   : rotation & 1;
+    const bool curve = name == "rail" && rail >= 6 && rail <= 9;
+    if (!curve && !(name != "rail" && readState(block.states, "rail_data_bit", v) && v.i)) model[0] = src[1];
+    constexpr Face turns[] = {Face::North, Face::East, Face::South, Face::West};
+    if (curve) R = rotateTo(Face::North, turns[rail - 6]);
+    else if (rail >= 1 && rail <= 3) R = rotateTo(Face::North, Face::East);
+  } else if (endsWith(name, "_repeater") || endsWith(name, "_comparator")) {
+    variant = name.starts_with("powered_") ? 1 : 0;
+    if (facingOf(block, name, rotation, mirror, dir)) R = rotateTo(Face::North, dir);
+  } else if (name == "daylight_detector_inverted") {
+    variant = 1;
+  } else if (name == "lever" || name == "tripwire_hook") {
+    // These models use different slots for the handle, base and particles.
+    const auto tile = name == "lever" ? src[0] : src[1];
+    model.fill(tile);
   } else if (name == "barrel") {
     // blocks.json draws a barrel lying with its opening to the north; the model here is the standing one (opening up).
     const std::string top = src[static_cast<int>(Face::North)], bottom = src[static_cast<int>(Face::South)],
@@ -199,6 +226,15 @@ bool TextureResolver::resolve(const BlockState &block, Face face, int rotation, 
   out.v0 = static_cast<float>(out.tile.y) / atlas_.height;
   out.u1 = static_cast<float>(out.tile.x + out.tile.w) / atlas_.width;
   out.v1 = static_cast<float>(out.tile.y + out.tile.h) / atlas_.height;
+  // The torch and lever sprites have transparent margins. Stretch only the central shaft
+  // over the box so the visible texture reaches the supporting face.
+  if (name == "lever" || name == "torch" || endsWith(name, "_torch")) {
+    const float du = (out.u1 - out.u0) / 16, dv = (out.v1 - out.v0) / 16;
+    out.u0 += 7 * du;
+    out.u1 -= 7 * du;
+    out.v0 += 6 * dv;
+    if (face == Face::Up) out.v1 = out.v0 + 2 * dv;
+  }
   const Vec right = applyInverse(R, kRight[fi]), up = applyInverse(R, kUp[fi]);
   const int mi = static_cast<int>(from);
   out.turn[0][0] = dot(right, kRight[mi]), out.turn[0][1] = dot(up, kRight[mi]);
