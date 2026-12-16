@@ -254,8 +254,9 @@ void FileLog::open(const fs::path &path, std::string details, size_t maxBytes) {
   const auto existing = fs::file_size(path_, ec);
   written_ = ec ? 0 : static_cast<size_t>(existing);
   const std::string start = "\n" + std::string(kSession) + "\n" + details_ + "\n";
-  if (written_ + start.size() > maxBytes_) rotateLocked();
+  if (written_ > 0 && written_ + start.size() > maxBytes_) rotateLocked();
   else out_.open(path_, std::ios::binary | std::ios::app);
+  if (!out_.is_open()) return;
   out_ << start << std::flush;
   written_ += start.size();
 }
@@ -267,7 +268,12 @@ void FileLog::rotateLocked() {
   backup += ".1";
   std::error_code ec;
   fs::rename(path_, backup, ec);
-  if (ec) return;
+  if (ec) {
+    fs::remove(backup, ec);
+    ec.clear();
+    fs::rename(path_, backup, ec);
+    if (ec) return;
+  }
   written_ = 0;
   out_.open(path_, std::ios::binary | std::ios::trunc);
 }
@@ -326,11 +332,28 @@ std::string FileLog::save(const fs::path &downloads, std::time_t now) {
     const size_t budget = limit - report.size() + 1;
     if (!prependTail(path_, tail, budget)) return "Cannot read bematica.log";
     // Rotation can split a session across files.
-    if (tail.size() < budget) prependTail(path_.string() + ".1", tail, budget);
+    if (tail.size() < budget) {
+      fs::path backup = path_;
+      backup += ".1";
+      prependTail(backup, tail, budget);
+    }
   }
   const auto start = tail.find("\n" + std::string(kSession) + "\n");
-  if (start == std::string::npos) return "Current session exceeds 512 KB. Log not saved.";
-  report.append(tail, start + 1);
+  if (start != std::string::npos) {
+    report.append(tail, start + 1);
+  } else if (!tail.empty()) {
+    static constexpr std::string_view kTrunc = "[... current session truncated to fit 512 KB ...]\n";
+    if (report.size() + kTrunc.size() < limit) {
+      report.append(kTrunc);
+      const size_t avail = limit - report.size();
+      size_t pos = tail.size() > avail ? tail.size() - avail : 0;
+      if (pos > 0) {
+        const auto nl = tail.find('\n', pos);
+        if (nl != std::string::npos && nl + 1 < tail.size()) pos = nl + 1;
+      }
+      report.append(tail, pos);
+    }
+  }
 
   std::tm local{};
   localtime_r(&now, &local);
