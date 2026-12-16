@@ -63,7 +63,7 @@ int main() {
   {
     const fs::path logPath = root / "bematica.log";
     bematica::FileLog log;
-    log.open(logPath, 200);
+    log.open(logPath, "test", 200);
     for (int i = 0; i < 12; ++i) log.write('I', "startup line " + std::to_string(i) + " payload");
     log.close();
     assert(fs::exists(logPath));
@@ -72,6 +72,42 @@ int main() {
     std::ifstream in(logPath);
     std::string content((std::istreambuf_iterator<char>(in)), {});
     assert(content.find("[I] startup line 11 payload") != std::string::npos);
+  }
+
+  // Export whole recent sessions, including one split across a rotation.
+  {
+    bematica::FileLog log;
+    const auto path = own / "bematica.log";
+    log.open(path, "discarded");
+    log.write('I', std::string(512 * 1024, 'x'));
+    assert(log.save(dl).find("not saved") != std::string::npos);
+    log.open(path, "previous");
+    log.write('W', "previous warning");
+    log.open(path, "latest");
+    log.write('I', "last line");
+    const auto result = log.save(dl, 1000000000);
+    assert(result.starts_with("Saved to Downloads: BE-Matica-log-"));
+    const auto name = result.substr(result.find("BE-Matica-log-"));
+    assert(name.size() == sizeof("BE-Matica-log-YYYYMMDD-HHMMSS.txt") - 1);
+    log.write('I', "after snapshot");
+    assert(log.save(dl, 1000000000).ends_with(name.substr(0, name.size() - 4) + "-1.txt"));
+    std::ifstream in(dl / name);
+    std::string content((std::istreambuf_iterator<char>(in)), {});
+    assert(content.size() <= 512 * 1024 && content.starts_with("latest"));
+    assert(content.find("xxx") == std::string::npos);
+    assert(content.find("=== BE-Matica session start ===\nprevious") != std::string::npos);
+    assert(content.find("previous warning") < content.find("last line"));
+    assert(content.ends_with("[I] last line\n"));
+    assert(log.save(dl / "missing", 1000000000).ends_with(name));
+    assert(fs::exists(own / name));
+
+    log.open(root / "split.log", "split", 160);
+    log.write('I', std::string(70, 'a'));
+    log.write('I', "after rotation");
+    assert(fs::exists(root / "split.log.1"));
+    assert(log.save(own, 123).starts_with("Saved to Downloads"));
+    log.close();
+    assert(log.save(dl).starts_with("Cannot"));
   }
 
   // Benchmark & correctness of materialProgress on a 131k-block structure with 50k placed cells (BUG-03b).

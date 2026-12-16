@@ -4,6 +4,7 @@
 #include "litematic.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
@@ -234,17 +235,29 @@ void unpowerBlocks(Structure &s) {
   }
 }
 
-void FileLog::open(const fs::path &path, size_t maxBytes) {
+FileLog &sessionLog() {
+  static FileLog log;
+  return log;
+}
+
+static constexpr std::string_view kSession = "=== BE-Matica session start ===";
+
+void FileLog::open(const fs::path &path, std::string details, size_t maxBytes) {
   std::lock_guard lock(mu_);
   if (out_.is_open()) out_.close();
   path_ = path;
+  details_ = std::move(details);
+  if (path.empty()) return;
   maxBytes_ = std::max<size_t>(maxBytes, 128);
   std::error_code ec;
   if (path_.has_parent_path()) fs::create_directories(path_.parent_path(), ec);
   const auto existing = fs::file_size(path_, ec);
   written_ = ec ? 0 : static_cast<size_t>(existing);
-  if (written_ >= maxBytes_) rotateLocked();
+  const std::string start = "\n" + std::string(kSession) + "\n" + details_ + "\n";
+  if (written_ + start.size() > maxBytes_) rotateLocked();
   else out_.open(path_, std::ios::binary | std::ios::app);
+  out_ << start << std::flush;
+  written_ += start.size();
 }
 
 void FileLog::rotateLocked() {
@@ -253,16 +266,15 @@ void FileLog::rotateLocked() {
   fs::path backup = path_;
   backup += ".1";
   std::error_code ec;
-  fs::remove(backup, ec);
   fs::rename(path_, backup, ec);
+  if (ec) return;
   written_ = 0;
   out_.open(path_, std::ios::binary | std::ios::trunc);
 }
 
 void FileLog::write(char level, std::string_view message) {
   std::lock_guard lock(mu_);
-  if (path_.empty()) return;
-  if (!out_.is_open()) out_.open(path_, std::ios::binary | std::ios::app);
+
   if (!out_.is_open()) return;
   const auto now = std::chrono::system_clock::now();
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
@@ -276,7 +288,7 @@ void FileLog::write(char level, std::string_view message) {
   const size_t lineBytes = (n > 0 ? static_cast<size_t>(n) : 0) + message.size() + 1;
   if (written_ > 0 && written_ + lineBytes > maxBytes_) rotateLocked();
   if (!out_.is_open()) return;
-  if (n > 0) out_.write(prefix, n);
+  if (n > 0 && static_cast<size_t>(n) < sizeof prefix) out_.write(prefix, n);
   out_.write(message.data(), static_cast<std::streamsize>(message.size()));
   out_.put('\n');
   out_.flush();
@@ -286,11 +298,62 @@ void FileLog::write(char level, std::string_view message) {
 void FileLog::close() {
   std::lock_guard lock(mu_);
   if (out_.is_open()) out_.close();
+  path_.clear();
 }
 
-fs::path FileLog::path() const {
-  std::lock_guard lock(mu_);
-  return path_;
+// Read at most one export's worth, plus one byte to check the first line boundary.
+static bool prependTail(const fs::path &path, std::string &tail, size_t limit) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  const std::streamoff size = in.tellg();
+  if (size < 0) return false;
+  const auto n = std::min<std::streamoff>(size, limit - tail.size());
+  std::string bytes(n, '\0');
+  if (!in.seekg(size - n) || !in.read(bytes.data(), n)) return false;
+  tail.insert(0, bytes);
+  return true;
+}
+
+std::string FileLog::save(const fs::path &downloads, std::time_t now) {
+  constexpr size_t limit = 512u << 10;
+  std::string report, tail;
+  fs::path dataDir;
+  {
+    std::lock_guard lock(mu_);
+    if (!out_.is_open() || !out_.flush()) return "Cannot write bematica.log";
+    dataDir = path_.parent_path();
+    report = details_ + "\n\n--- bematica.log ---\n";
+    if (report.size() >= limit) return "Log header too large";
+    const size_t budget = limit - report.size() + 1;
+    if (!prependTail(path_, tail, budget)) return "Cannot read bematica.log";
+    // Rotation can split a session across files.
+    if (tail.size() < budget) prependTail(path_.string() + ".1", tail, budget);
+  }
+  const auto start = tail.find("\n" + std::string(kSession) + "\n");
+  if (start == std::string::npos) return "Current session exceeds 512 KB. Log not saved.";
+  report.append(tail, start + 1);
+
+  std::tm local{};
+  localtime_r(&now, &local);
+  char prefix[48];
+  std::strftime(prefix, sizeof prefix, "BE-Matica-log-%Y%m%d-%H%M%S", &local);
+  for (const auto &dir : {downloads, dataDir}) {
+    if (dir.empty()) continue;
+    for (int i = 0; i < 100; ++i) {
+      const auto name = std::string(prefix) + (i ? "-" + std::to_string(i) : "") + ".txt";
+      const auto path = dir / name;
+      FILE *out = std::fopen(path.c_str(), "wx");
+      if (!out) {
+        if (errno == EEXIST) continue;
+        break;
+      }
+      const bool ok = std::fwrite(report.data(), 1, report.size(), out) == report.size();
+      if (std::fclose(out) == 0 && ok)
+        return (dir == downloads ? "Saved to Downloads: " : "Downloads unavailable. Saved in BE-Matica data: ") + name;
+      std::remove(path.c_str());
+      break;
+    }
+  }
+  return "Could not save log in Downloads or BE-Matica data";
 }
 
 }  // namespace bematica

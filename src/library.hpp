@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -73,18 +74,21 @@ void unpowerBlocks(Structure &s);
 // Thread-safe rolling on-device log file (e.g. bematica.log next to settings.txt). Rotates to <path>.1 at maxBytes.
 class FileLog {
 public:
-  void open(const std::filesystem::path &path, size_t maxBytes = 256u << 10);
+  void open(const std::filesystem::path &path, std::string details, size_t maxBytes = 2u << 20);
   void write(char level, std::string_view message);
   void close();
-  std::filesystem::path path() const;
+  std::string save(const std::filesystem::path &downloads, std::time_t now = std::time(nullptr));
 
 private:
   void rotateLocked();
-  mutable std::mutex mu_;
+  std::mutex mu_;
   std::filesystem::path path_;
-  size_t maxBytes_ = 256u << 10;
+  std::string details_;
+  size_t maxBytes_ = 0;
   size_t written_ = 0;
   std::ofstream out_;
 };
+
+FileLog &sessionLog();
 
 }  // namespace bematica
