@@ -207,25 +207,31 @@ public:
           std::lock_guard lock(mu_);
           easyPlaceOk_ = ok;
           if (!ok) {
-            status_ = "Easy Place unavailable: " + error;
-            logWarn(status_);
+            const std::string msg = "Easy Place unavailable: " + error;
+            if (unsupported_.empty()) status_ = msg;
+            logWarn(msg);
           } else {
             logInfo("Easy Place hooks installed");
           }
           publishLocked();
         });
     hologram::installAsync(ctx.logger(), [this](bool ok, const std::string &error) {
-      std::lock_guard lock(mu_);
-      hologramOk_ = ok;
-      if (!ok) {
-        unsupported_ = "This BE-Matica needs Minecraft " BEMATICA_GAME;
-        status_ = "The hologram can't start: this BE-Matica is made for Minecraft " BEMATICA_GAME
-                  ". On Minecraft 1.26.66 use BE-Matica v0.1.3 beta 4 instead. (" + error + ")";
-        logWarn(status_);
-      } else {
-        logInfo("Hologram hooks installed");
+      std::string toastMsg;
+      {
+        std::lock_guard lock(mu_);
+        hologramOk_ = ok;
+        if (!ok) {
+          unsupported_ = "This BE-Matica needs Minecraft " BEMATICA_GAME;
+          toastMsg = unsupported_;
+          status_ = "The hologram can't start: this BE-Matica is made for Minecraft " BEMATICA_GAME
+                    ". On Minecraft 1.26.60-1.26.66 use BE-Matica v0.1.3 beta 4 instead. (" + error + ")";
+          logWarn(status_);
+        } else {
+          logInfo("Hologram hooks installed");
+        }
+        publishLocked();
       }
-      publishLocked();
+      if (!toastMsg.empty()) panel_.toast(std::move(toastMsg));
     });
 
     oreui::setHandler([this](const std::string &key, const std::string &value) { onSetting(key, value); });
