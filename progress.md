@@ -226,3 +226,14 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - PHONE-TEST.md: one ordered session (A settings/log, B local creative world: capture rig -> panel -> verifier -> Easy Place/paste
   -> textured -> large files/map art -> FPS, C remote server, D mod coexistence + restart, E optional 1.26.66) covering all 19
   fix-untested rows. Next: run it on the phone, then flip BUGS.md rows.
+
+## 2026-12-17 — feat/save-log (local worktree)
+- Shipped "Save log to Downloads" (`0f1a317`, `cfd7e1e`, `8e41491`, `613169b`, `e304f36`):
+  - Extended rolling `FileLog` (`bematica.log` in mod data dir, rotating at 2 MiB to `.1`) with `"=== BE-Matica session start ==="` banner containing mod version, Minecraft `versionName` parsed from the mapped APK, device model, and Android release.
+  - Mirrored all `pl::log::Logger` and `__android_log_print` calls across `main`, `hologram`, `easyplace`, `textured`, `glquads`, `skin`, plus toasts, panel actions, and hologram loads (file, size, block count) into `bematica.log` while keeping logcat output.
+  - Added LeviLauncher menu button `Settings > Diagnostics > Save log to Downloads` (`save_log`): flushes log, exports `BE-Matica-log-YYYYMMDD-HHMMSS.txt` (unique via `fopen "wx"` with `-1`, `-2` suffix on collision) capped at 512 KiB including header, cutting at session boundaries (falling back to line-bounded newest tail if a single session exceeds 512 KiB), with mod-data fallback if Downloads is unavailable, and shows result via toast and button description.
+  - Fixed a `std::vector` bounds-assertion UB in `ZipArchive::open` (`&cd[p + 46 + nameLen]` when the last central-directory entry has no extra field) found while testing `minecraftVersion()` against a real MCPE APK (`1.26.60.4`).
+- Verified:
+  - `BEMATICA_DEPS=../BE-Matica/build/_deps NDK=.../ndk/28.2.13676358 bash scripts/test.sh`: all host tests passed (including `library_test`, `panel_test`, `texture_test`, `glquads_test`, `oreui_test`, `mapart_test`; none skipped). Re-ran `texture_test`, `glquads_test`, `library_test` after the `zipfile.cpp` fix.
+  - Offline Android NDK `arm64-v8a` Release build (`CMAKE_BUILD_PARALLEL_LEVEL=1`): `build/libBEMatica.so` (1.6M) compiled and linked cleanly with 0 warnings.
+- Next: run PHONE-TEST.md A4 on phone (tap "Save log to Downloads" twice, verify Downloads attachment picker, <= 512 KB header+sessions, and fallback behavior).
