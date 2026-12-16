@@ -12,8 +12,11 @@ A FAIL never blocks the next step unless it says STOP.
    Close and reopen the menu. PASS: every toggle shows what you set, none flipped back.
 3. Set a known pattern (e.g. easyplace ON, airplace OFF, printer OFF, textured OFF, panel style Minecraft). Force-stop MC
    and relaunch. PASS: same pattern; `settings.txt` shows it (`adb shell cat .../BE-Matica/settings.txt`).
-4. PASS: `BE-Matica/bematica.log` exists next to `settings.txt` with the startup, HUD surface and hook lines; Settings >
-   Diagnostics shows its path. (BUG-09)
+4. In BE-Matica > Settings > Diagnostics, tap **Save log to Downloads** twice. PASS: the button reports two distinct
+   filenames and both appear in the attachment picker's Downloads list. Check the newest report is at most 512 KB
+   including the device, Android, Minecraft and mod versions. Check the session marker, startup, HUD surface and hook
+   lines, then repeat after loading a hologram and moving it from the panel. With Downloads unavailable, check for a
+   clear fallback location or save error. (BUG-09)
 5. Set panel style back to Ore UI. Leave printer OFF and printer_servers OFF for the rest.
 
 ## B. Local creative world (flat, cheats on) — most checks

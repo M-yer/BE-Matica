@@ -88,9 +88,9 @@ bool ZipArchive::open(const std::string &path, std::string &error) {
     e.localOffset = u32(&cd[p + 42]);
     const size_t nameLen = u16(&cd[p + 28]), extraLen = u16(&cd[p + 30]), commentLen = u16(&cd[p + 32]);
     if (p + 46 + nameLen + extraLen + commentLen > cd.size()) break;
-    std::string name(reinterpret_cast<const char *>(&cd[p + 46]), nameLen);
+    std::string name(reinterpret_cast<const char *>(cd.data() + p + 46), nameLen);
     // zip64 extra field: only the values that are 0xFFFFFFFF in the fixed header are present, in this order.
-    const uint8_t *x = &cd[p + 46 + nameLen], *xEnd = x + extraLen;
+    const uint8_t *x = cd.data() + p + 46 + nameLen, *xEnd = x + extraLen;
     while (x + 4 <= xEnd) {
       const size_t id = u16(x), len = u16(x + 2);
       if (x + 4 + len > xEnd) break;
@@ -183,6 +183,71 @@ std::vector<std::string> gameArchiveCandidates() {
     for (const auto &e : fs::directory_iterator(fs::path(apk).parent_path(), ec)) add(e.path());
   }
   return out;
+}
+
+// The launcher may run a different Minecraft build from the one we target.
+// Read package and versionName from the root element of the APK's binary AndroidManifest.xml.
+static std::string minecraftVersion(const std::vector<uint8_t> &xml) {
+  if (xml.size() < 8 || u16(xml.data()) != 3) return {};
+  const uint8_t *pool = nullptr;
+  size_t poolSize = 0;
+  auto stringAt = [&](uint32_t index) -> std::string {
+    if (!pool || index >= u32(pool + 8)) return {};
+    const size_t entry = u16(pool + 2) + 4ull * index;
+    if (entry + 4 > poolSize) return {};
+    size_t pos = size_t(u32(pool + 20)) + u32(pool + entry);
+    if (pos + 2 > poolSize) return {};
+    // Both encodings use two prefix bytes for short ASCII identifiers.
+    const bool utf8 = u32(pool + 16) & 0x100;
+    if (utf8 && ((pool[pos] & 0x80) || (pool[pos + 1] & 0x80))) return {};
+    const size_t length = utf8 ? pool[pos + 1] : u16(pool + pos);
+    const size_t stride = utf8 ? 1 : 2;
+    pos += 2;
+    if (length > 127 || pos + length * stride > poolSize) return {};
+    std::string value;
+    for (size_t i = 0; i < length; ++i) value += char(pool[pos + i * stride]);
+    return value;
+  };
+  const size_t rootHeader = u16(xml.data() + 2);
+  if (rootHeader < 8 || rootHeader > xml.size()) return {};
+  for (size_t pos = rootHeader; pos + 8 <= xml.size();) {
+    const auto *chunk = xml.data() + pos;
+    const size_t size = u32(chunk + 4);
+    if (size < 8 || size > xml.size() - pos) return {};
+    if (u16(chunk) == 1 && size >= 28) {
+      pool = chunk;
+      poolSize = size;
+    } else if (u16(chunk) == 0x102 && size >= 36) {
+      if (stringAt(u32(chunk + 20)) != "manifest") return {};
+      std::string package, version;
+      size_t offset = size_t(u16(chunk + 2)) + u16(chunk + 24);
+      const size_t stride = u16(chunk + 26);
+      if (stride < 20 || offset + stride * u16(chunk + 28) > size) return {};
+      for (int i = 0; i < u16(chunk + 28); ++i, offset += stride) {
+        const auto *attr = chunk + offset;
+        const auto name = stringAt(u32(attr + 4));
+        if (attr[15] != 3) continue;  // TYPE_STRING
+        if (name == "package") package = stringAt(u32(attr + 16));
+        if (name == "versionName") version = stringAt(u32(attr + 16));
+      }
+      return (package == "com.mojang.minecraftpe" || package.starts_with("com.mojang.minecraftpe.")) ? version : "";
+    }
+    pos += size;
+  }
+  return {};
+}
+
+std::string gameVersion() {
+  for (const auto &path : gameArchiveCandidates()) {
+    if (std::filesystem::path(path).filename().string().starts_with("split_")) continue;
+    ZipArchive apk;
+    std::vector<uint8_t> xml;
+    std::string error;
+    if (!apk.open(path, error) || !apk.read("AndroidManifest.xml", xml, 512 * 1024, error)) continue;
+    auto version = minecraftVersion(xml);
+    if (!version.empty()) return version;
+  }
+  return {};
 }
 
 }  // namespace bematica

@@ -7,10 +7,9 @@
 #include "glquads.hpp"
 #include "zipfile.hpp"
 
-#include <pl/Logger.hpp>
+#include "session_log.hpp"
 #include <pl/memory/Signature.hpp>
 
-#include <android/log.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
@@ -42,7 +41,6 @@ constexpr bool kAllowed = true;
 constexpr float kRadius = 8.0f;           // blocks around the camera drawn with real textures
 constexpr size_t kMaxBlocksPerFrame = 384;
 constexpr size_t kBatch = 128;
-constexpr const char *kTag = "BE-Matica";
 
 std::atomic_bool gEnabled{false};
 std::atomic_bool gReady{false};
@@ -99,14 +97,6 @@ template <typename T> bool readPtr(const void *base, unsigned offset, T *&out) {
   return true;
 }
 
-void info(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-void info(const char *fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
-  __android_log_vprint(ANDROID_LOG_INFO, kTag, fmt, ap);
-  va_end(ap);
-}
-
 // The default state of a block type: the pointer field whose Block points back at the type.
 const void *defaultBlock(const void *type) {
   for (unsigned o = 0; o < 0x400; o += 8) {
@@ -125,7 +115,7 @@ const void *blockFor(const std::string &name) {
   const HashedString hs(name);
   const void *type = gLookup(gRegistry(), &hs);
   const void *block = type ? defaultBlock(type) : nullptr;
-  info("BE-Matica: Textured block '%s' -> %s", name.c_str(), block ? "model found" : "not found (drawn as box)");
+  androidInfo("BE-Matica: Textured block '%s' -> %s", name.c_str(), block ? "model found" : "not found (drawn as box)");
   cache.emplace(name, block);
   return block;
 }
@@ -177,12 +167,12 @@ char *atlasTexture(const char *levelRenderer, unsigned slot = off::LevelRenderer
   uint32_t got = 0;
   std::memcpy(&got, holder + 0x28, 4);
   if (got != 1) {  // the copy did not produce a TexturePtr variant: do not use it
-    info("BE-Matica: Textured atlas copy failed (variant index %u)", got);
+    androidInfo("BE-Matica: Textured atlas copy failed (variant index %u)", got);
     std::free(holder);
     return nullptr;
   }
   gAtlas = {holder, w[0]};
-  info("BE-Matica: Textured atlas found at LevelRenderer+%#x (texture %#llx), owned copy %p", slot,
+  androidInfo("BE-Matica: Textured atlas found at LevelRenderer+%#x (texture %#llx), owned copy %p", slot,
        static_cast<unsigned long long>(w[0]), static_cast<void *>(holder));
   return holder + 0x10;
 }
@@ -204,7 +194,7 @@ void prepareAtlas(std::filesystem::path cacheDir) {
     const std::string stamp = archiveStamp(group);
     auto atlas = std::make_shared<TextureAtlas>();
     if (loadAtlas(cacheFile, stamp, *atlas)) {
-      info("BE-Matica: Atlas loaded from cache %s (%dx%d, %zu textures, %zu blocks) in %lld ms", cacheFile.c_str(), atlas->width,
+      androidInfo("BE-Matica: Atlas loaded from cache %s (%dx%d, %zu textures, %zu blocks) in %lld ms", cacheFile.c_str(), atlas->width,
            atlas->height, atlas->tiles.size(), atlas->blocks.size(), ms());
       std::lock_guard lock(gAtlasMu);
       gAtlasData = std::move(atlas);
@@ -213,19 +203,19 @@ void prepareAtlas(std::filesystem::path cacheDir) {
     ResourcePack pack;
     std::string error;
     if (!pack.open(group, error) || !buildAtlas(pack, stamp, *atlas, error)) {
-      info("BE-Matica: Atlas not built from %zu archive(s) in %s: %s", group.size(), folder.c_str(), error.c_str());
+      androidInfo("BE-Matica: Atlas not built from %zu archive(s) in %s: %s", group.size(), folder.c_str(), error.c_str());
       continue;
     }
     std::error_code ec;
     std::filesystem::create_directories(cacheDir, ec);
-    info("BE-Matica: Atlas built from %zu archive(s) in %s (%dx%d, %zu textures, %zu blocks) in %lld ms%s%s, cache %s", group.size(),
+    androidInfo("BE-Matica: Atlas built from %zu archive(s) in %s (%dx%d, %zu textures, %zu blocks) in %lld ms%s%s, cache %s", group.size(),
          folder.c_str(), atlas->width, atlas->height, atlas->tiles.size(), atlas->blocks.size(), ms(), error.empty() ? "" : "; note: ",
          error.c_str(), saveAtlas(*atlas, cacheFile) ? "written" : "NOT written");
     std::lock_guard lock(gAtlasMu);
     gAtlasData = std::move(atlas);
     return;
   }
-  info("BE-Matica: Atlas unavailable: no readable game apk among %zu candidate(s)", apks.size());
+  androidInfo("BE-Matica: Atlas unavailable: no readable game apk among %zu candidate(s)", apks.size());
 }
 
 struct Section {
@@ -413,7 +403,7 @@ bool drawAtlas(const HologramMesh &mesh, const std::array<int, 3> &origin, const
   if (ok && (!firstLogged || (frames++ % 600) == 0)) {
     firstLogged = true;
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-    info("BE-Matica: Atlas GL draw %zu faces in %lld us", mesh.quads.size(), static_cast<long long>(us));
+    androidInfo("BE-Matica: Atlas GL draw %zu faces in %lld us", mesh.quads.size(), static_cast<long long>(us));
   }
   return ok;
 }
@@ -454,7 +444,7 @@ void install(pl::log::Logger &log) {
   auto found = resolveWithPrologueFallback(
       targets, [](const std::vector<std::string> &sigs) { return pl::memory::resolveSignatures(sigs, "libminecraftpe.so"); }, &fellBack);
   for (const std::string &name : fellBack)
-    log.info("BE-Matica: Textured {} was already hooked by another mod, resolved via prologue-free tail", name);
+    logMessage(log, 'I', "BE-Matica: Textured {} was already hooked by another mod, resolved via prologue-free tail", name);
   if (!found[sig::BlockRegistry] && found[sig::BlockLookupByName] > 12) {
     uint32_t insns[3]{};
     const uintptr_t cand = found[sig::BlockLookupByName] - 12;
@@ -465,7 +455,7 @@ void install(pl::log::Logger &log) {
     const auto it = found.find(w.sig);
     if (it == found.end() || !it->second) {
       if (w.optional) continue;
-      log.info("BE-Matica: Textured unavailable (signature not found: {})", w.name);
+      logMessage(log, 'I', "BE-Matica: Textured unavailable (signature not found: {})", w.name);
       return;
     }
     *w.out = reinterpret_cast<void *>(it->second);
@@ -480,7 +470,7 @@ void install(pl::log::Logger &log) {
     if (safeRead(cand, got, sizeof(got)) &&
         (std::memcmp(got, kProlog, sizeof(kProlog)) == 0 || std::memcmp(got + 4, kTail, sizeof(kTail)) == 0))
       gRenderMeshTex = reinterpret_cast<RenderMeshTexFn>(const_cast<char *>(cand));
-    log.info("BE-Matica: Textured slot-0 renderMeshImmediately {}", gRenderMeshTex ? "found" : "NOT found (blocks draw untextured)");
+    logMessage(log, 'I', "BE-Matica: Textured slot-0 renderMeshImmediately {}", gRenderMeshTex ? "found" : "NOT found (blocks draw untextured)");
   }
   if (gRenderMeshTex && sigTessEnd && sigMeshDtor) {
     // Decode the 5 helper BL targets structurally (no hardcoded offsets), anchored to TessellatorEnd and MeshDtor.
@@ -497,17 +487,17 @@ void install(pl::log::Logger &log) {
     }
     const bool all = gTessBusy && gTessEnd && gMeshRender && gMeshDtor && gTessClear;
     if (!all) gTessBusy = nullptr, gTessEnd = nullptr, gMeshRender = nullptr, gMeshDtor = nullptr, gTessClear = nullptr;
-    log.info("BE-Matica: Textured cached meshes {}", all ? "available" : "unavailable (drawing near the camera only)");
+    logMessage(log, 'I', "BE-Matica: Textured cached meshes {}", all ? "available" : "unavailable (drawing near the camera only)");
   }
   gReady = true;
-  log.info("BE-Matica: Textured ready (all signatures resolved)");
+  logMessage(log, 'I', "BE-Matica: Textured ready (all signatures resolved)");
 }
 
 void uninstall() { gReady = false; }
 
 void setEnabled(bool on) {
   gEnabled = on && kAllowed;
-  info("BE-Matica: Textured %s", gEnabled ? "enabled" : "disabled");
+  androidInfo("BE-Matica: Textured %s", gEnabled ? "enabled" : "disabled");
   if (gEnabled && !gCacheDir.empty() && !gPrepareStarted.exchange(true)) std::thread(prepareAtlas, gCacheDir).detach();
 }
 bool enabled() { return gEnabled && gReady; }
@@ -518,7 +508,7 @@ bool draw(void *screenContext, void *tess, const char *levelRenderer, const char
   if (!enabled()) return false;
   static bool failedLogged = false;
   auto fail = [&](const char *why) {
-    if (!failedLogged) info("BE-Matica: Textured falling back to boxes (%s)", why);
+    if (!failedLogged) androidInfo("BE-Matica: Textured falling back to boxes (%s)", why);
     failedLogged = true;
     return false;
   };
@@ -547,7 +537,7 @@ bool draw(void *screenContext, void *tess, const char *levelRenderer, const char
   static bool stagesLogged = false;
   if (!stagesLogged) {
     stagesLogged = true;
-    info("BE-Matica: Textured material entity_alphablend %p (ItemInHandRenderer+%#x), BlockTessellator %p", materialPtr,
+    androidInfo("BE-Matica: Textured material entity_alphablend %p (ItemInHandRenderer+%#x), BlockTessellator %p", materialPtr,
          off::ItemInHandRenderer_matBlendBlock, static_cast<void *>(blockTess));
   }
   failedLogged = false;
@@ -558,13 +548,13 @@ bool draw(void *screenContext, void *tess, const char *levelRenderer, const char
   static int lastCached = -1;
   if (static_cast<int>(cached) != lastCached) {
     lastCached = cached;
-    info("BE-Matica: Textured path: %s", cached ? "cached section meshes" : "near-camera blocks every frame");
+    androidInfo("BE-Matica: Textured path: %s", cached ? "cached section meshes" : "near-camera blocks every frame");
   }
   if (cached) {
     static unsigned frames = 0;
     if ((frames++ % 600) == 0) {
       const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-      info("BE-Matica: Textured cached draw %zu of %zu sections within %.0f blocks in %lld us", sections, gSections.size(),
+      androidInfo("BE-Matica: Textured cached draw %zu of %zu sections within %.0f blocks in %lld us", sections, gSections.size(),
            kCachedRadius, static_cast<long long>(us));
     }
     return true;
@@ -624,7 +614,7 @@ bool draw(void *screenContext, void *tess, const char *levelRenderer, const char
   static unsigned frames = 0;
   if (drawn > 0 && (frames++ % 600) == 0) {
     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
-    info("BE-Matica: Textured draw %zu blocks (~%llu vertices) within %.0f blocks in %lld us", drawn,
+    androidInfo("BE-Matica: Textured draw %zu blocks (~%llu vertices) within %.0f blocks in %lld us", drawn,
          static_cast<unsigned long long>(vertices), kRadius, static_cast<long long>(us));
   }
   return drawn > 0;

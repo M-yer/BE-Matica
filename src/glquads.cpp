@@ -14,24 +14,24 @@
 #include <vector>
 
 #ifdef __ANDROID__
-#include <android/log.h>
+#include "session_log.hpp"
 #endif
 
 namespace bematica::glquads {
 namespace {
 
+#ifndef __ANDROID__
 void info(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void info(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
-#ifdef __ANDROID__
-  __android_log_vprint(ANDROID_LOG_INFO, "BE-Matica", fmt, ap);
-#else
   std::vfprintf(stderr, fmt, ap);
   std::fputc('\n', stderr);
-#endif
   va_end(ap);
 }
+#else
+constexpr auto info = androidInfo;
+#endif
 
 constexpr const char *kVertexShader = R"(#version 300 es
 uniform mat4 uViewProj;

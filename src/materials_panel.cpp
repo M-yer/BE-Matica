@@ -5,6 +5,7 @@
 #include "hologram.hpp"
 #include "icons.hpp"
 #include "itemmap.hpp"
+#include "library.hpp"
 #include "skin.hpp"
 
 #include <pl/ModMenu.hpp>
@@ -157,6 +158,7 @@ void MaterialsPanel::toast(std::string text) {
   {
     std::lock_guard lock(mu_);
     if (text == toast_) return;  // repeated taps keep the current message
+    sessionLog().write('I', "Toast: " + text);
     toast_ = std::move(text);
     id = ++toastId_;
     redrawLocked();
@@ -275,6 +277,7 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
     if (dragged_ || action == kCancel) return true;
     if (movingButton_) {
       open_ = !open_;
+      sessionLog().write('I', open_ ? "Panel opened" : "Panel closed");
       if (!open_ && typing_) {
         typing_ = false;
         pl::input::hideKeyboard();
@@ -288,6 +291,7 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
     };
     hitAt(e.x, e.y);
     if (key.empty() && std::hypot(e.x - downX_, e.y - downY_) <= slop) hitAt(downX_, downY_);
+    if (!key.empty()) sessionLog().write('I', "Panel " + key + "=" + value);
     // Panel-only buttons start with '_' and never reach the mod.
     if (key == "_tab") {
       tab_ = value == "blocks" ? Tab::Blocks : Tab::Move;
@@ -338,6 +342,7 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
       const auto idx = static_cast<size_t>((e.y - listTop_ + scroll_) / itemH_);
       if (idx < rows_.size()) {
         const auto &name = materials_[rows_[idx]].name;
+        sessionLog().write('I', "Panel toggle material " + name);
         if (!done_.erase(name)) done_.insert(name);
         redrawLocked();
       }

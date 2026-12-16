@@ -10,7 +10,7 @@
 #include "textured.hpp"
 #include "verify.hpp"
 
-#include <pl/Logger.hpp>
+#include "session_log.hpp"
 #include <pl/memory/Hook.hpp>
 #include <pl/memory/Signature.hpp>
 #include <fmt/format.h>
@@ -18,7 +18,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <android/log.h>
 #include <cctype>
 #include <atomic>
 #include <chrono>
@@ -280,8 +279,7 @@ void logFirstFrame(void *screenContext, char *lrp, const Vec3f &cam, void *faceM
     if (!readColor(at<float *>(screenContext, offset), c)) return std::string("unreadable");
     return fmt::format("{:.2f} {:.2f} {:.2f} {:.2f}", c[0], c[1], c[2], c[3]);
   };
-  __android_log_print(ANDROID_LOG_INFO, "BE-Matica",
-                      "Hologram first frame: camera %.2f %.2f %.2f (vec@0x614 %.2f %.2f %.2f), face material %p %p, "
+  androidInfo("Hologram first frame: camera %.2f %.2f %.2f (vec@0x614 %.2f %.2f %.2f), face material %p %p, "
                       "line material %p %p, tint %s",
                       cam.x, cam.y, cam.z, at<float>(lrp, 0x614), at<float>(lrp, 0x618), at<float>(lrp, 0x61c),
                       at<void *>(faceMat, 0), at<void *>(faceMat, 8), at<void *>(lineMat, 0), at<void *>(lineMat, 8),
@@ -544,7 +542,7 @@ void refreshPlaced(const char *levelRenderer, const Structure &s) {
     const size_t i = (static_cast<size_t>(dx) * gScanSize[1] + dy) * gScanSize[2] + dz;
     const Cell was = gScan.state(i), now = cellState(source, s, c, was);
     if (gScan.set(i, now)) record(i, was, now);
-    if (gLog) gLog->info("Hologram: placement {} {} {} checks as state {}", c[0], c[1], c[2], static_cast<int>(now));
+    if (gLog) logMessage(*gLog, 'I', "Hologram: placement {} {} {} checks as state {}", c[0], c[1], c[2], static_cast<int>(now));
   }
   if (gScan.size() > 0 && Clock::now() >= nextSweep) {
     const size_t sweeps = gScan.sweeps();
@@ -723,7 +721,7 @@ std::string blockName(uintptr_t type) {
     name = nameAt(obj + off);
     if (!name.empty()) {
       nameOffset = off;
-      if (gLog) gLog->info("BE-Matica: WAILA name field at +{:#x}", off);
+      if (gLog) logMessage(*gLog, 'I', "BE-Matica: WAILA name field at +{:#x}", off);
     }
   }
   names.emplace(type, name);
@@ -793,7 +791,7 @@ void pumpCapture(const char *levelRenderer, const Vec3f &cam) {
     job->chunkSlot = chunkSlotOf(reinterpret_cast<const void *>(reinterpret_cast<uintptr_t>(gGetBlock) & 0x00FFFFFFFFFFFFFFULL));
     job->chunkCheck = job->chunkSlot && chunkLoaded(source, job->chunkSlot, static_cast<int>(std::floor(cam.x)), static_cast<int>(std::floor(cam.z))) &&
                       !chunkLoaded(source, job->chunkSlot, 1 << 24, 1 << 24);
-    if (gLog) gLog->info("Capture: chunk slot {:#x}, loaded-chunk check {}", job->chunkSlot, job->chunkCheck ? "works" : "FAILED");
+    if (gLog) logMessage(*gLog, 'I', "Capture: chunk slot {:#x}, loaded-chunk check {}", job->chunkSlot, job->chunkCheck ? "works" : "FAILED");
   }
   const Capture::Reader read = [&](int x, int y, int z) {
     Capture::Cell cell;
@@ -840,7 +838,7 @@ void pumpCapture(const char *levelRenderer, const Vec3f &cam) {
     if (!easyplace::statesOf(block, bs.states, &complete)) noStates = true;
     else if (!complete) {
       ++incomplete;
-      if (gLog) gLog->info("Capture: {} has states the state list does not name, saved without them", bs.name);
+      if (gLog) logMessage(*gLog, 'I', "Capture: {} has states the state list does not name, saved without them", bs.name);
     }
     return bs;
   });
@@ -978,7 +976,7 @@ void updateLook(const char *levelRenderer, bool aimed, int32_t hitType, const Bl
       const bool wrong = key.type != 0 && !isAir && typeOf(want) != familyOf(key.type);
       info.valid = true, info.inside = true, info.name = displayName(want);
       info.note = wrong ? "Wrong block: " + displayName(world) : "Not placed";
-      if (gLog) gLog->info("BE-Matica: WAILA ghost '{}' -> {}", want, info.note);
+      if (gLog) logMessage(*gLog, 'I', "BE-Matica: WAILA ghost '{}' -> {}", want, info.note);
     }
   } else if (key.valid) {
     std::string id = blockName(key.type);
@@ -1105,7 +1103,7 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
   static const char *lastWhy = nullptr;
   if (why != lastWhy) {  // log each change of decision once
     lastWhy = why;
-    __android_log_print(ANDROID_LOG_INFO, "BE-Matica", "BE-Matica: Atlas GL path: %s", why);
+    androidInfo("BE-Matica: Atlas GL path: %s", why);
   }
   // The game's own block models near the camera (BlockTessellator). Also when our GL path cannot draw: on 1.26
   // (RenderDragon) this hook has no GL context, so the atlas path never draws there.
@@ -1220,21 +1218,21 @@ bool install(pl::log::Logger &log, std::string &error) {
   auto found = resolveWithPrologueFallback(
       targets, [](const std::vector<std::string> &sigs) { return pl::memory::resolveSignatures(sigs, "libminecraftpe.so"); }, &fellBack);
   for (const std::string &name : fellBack)
-    log.info("BE-Matica: {} was already hooked by another mod, resolved via prologue-free tail", name);
+    logMessage(log, 'I', "BE-Matica: {} was already hooked by another mod, resolved via prologue-free tail", name);
   // BlockRegistry sits 12 bytes before BlockLookupByName and its signature overlaps BlockLookupByName's prologue.
   if (!found[sig::BlockRegistry] && found[sig::BlockLookupByName] > 12) {
     uint32_t insns[3]{};
     const uintptr_t cand = found[sig::BlockLookupByName] - 12;
     if (safeRead(reinterpret_cast<const void *>(cand), insns, sizeof(insns)) && looksLikeAdrpAddRet(insns)) {
       found[sig::BlockRegistry] = cand;
-      log.info("BE-Matica: BlockRegistry recovered at BlockLookupByName - 12");
+      logMessage(log, 'I', "BE-Matica: BlockRegistry recovered at BlockLookupByName - 12");
     }
   }
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
     const uintptr_t addr = it == found.end() ? 0 : it->second;
     if (!addr && w.optional) {
-      log.warn("BE-Matica: {} not found on this game version, going on without it", w.name);
+      logMessage(log, 'W', "BE-Matica: {} not found on this game version, going on without it", w.name);
       continue;
     }
     if (!addr) {
@@ -1242,7 +1240,7 @@ bool install(pl::log::Logger &log, std::string &error) {
       return false;
     }
     *w.out = reinterpret_cast<void *>(addr);
-    log.info("BE-Matica: {} at {:#x}", w.name, addr);
+    logMessage(log, 'I', "BE-Matica: {} at {:#x}", w.name, addr);
   }
   gSourceGet.function = reinterpret_cast<void *>(gGetBlock);
   if (pl::memory::hook(renderLevel, reinterpret_cast<void *>(&renderLevelDetour), &origSlot) != 0 || !origSlot) {
