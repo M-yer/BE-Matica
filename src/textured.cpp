@@ -80,6 +80,8 @@ TessClearFn gTessClear = nullptr;
 constexpr int kSection = 16;
 constexpr float kCachedRadius = 96.0f;     // section centres farther than this are not drawn
 constexpr size_t kBuildsPerFrame = 2;      // sections tessellated per frame (the rest wait for the next frames)
+constexpr auto kBuildBudget = std::chrono::microseconds(4000);
+using Clock = std::chrono::steady_clock;
 constexpr unsigned ScreenContext_worldMatrixStack = 0x18;  // MatrixStack*: std::deque<Matrix> map +0x50, start +0x68, size +0x70
 
 uintptr_t untag(const void *p) { return reinterpret_cast<uintptr_t>(p) & 0x00FFFFFFFFFFFFFFULL; }
@@ -228,7 +230,9 @@ struct Section {
   bool retry = false;
   uint64_t hash = 0;       // contents the mesh was built from
   uint64_t wantHash = 0;   // contents now
-  MeshBuf *mesh = nullptr; // null: not built yet, or nothing drawable in it
+  // A deadline can split a dense section. Never leave the game's tessellator open between frames.
+  std::vector<MeshBuf *> parts;
+  uint32_t nextCell = 0;
   bool built = false;
 };
 std::map<std::array<int, 3>, Section> gSections;  // render thread only
@@ -238,26 +242,34 @@ int gSectionsRotation = -1;
 bool gSectionsMirror = false;
 
 void freeMesh(Section &sec) {
-  if (sec.mesh) {
-    gMeshDtor(sec.mesh);
-    delete sec.mesh;
-    sec.mesh = nullptr;
+  for (auto *part : sec.parts) {
+    gMeshDtor(part);
+    delete part;
   }
+  sec.parts.clear();
 }
 
-void regroup(const HologramMesh &mesh, const Structure &s, const View &view) {
-  if (gSectionsStructure != &s) {
+size_t gNextBlock = 0;
+void beginRegroup(const HologramMesh &mesh, const Structure &s, const View &view) {
+  gNextBlock = 0;
+  if (gSectionsStructure != &s || mesh.blocks.empty()) {
     for (auto &[k, sec] : gSections) freeMesh(sec);
     gSections.clear();
   }
   gSectionsGeneration = mesh.generation;
   gSectionsStructure = &s;
   gSectionsRotation = view.rotation, gSectionsMirror = view.mirror;
+  for (auto &[k, sec] : gSections) sec.cells.clear(), sec.wantHash = 0;
+}
+
+// Do not use old emitted indices until every section's cell order and hash are known.
+bool finishRegroup(const HologramMesh &mesh, const View &view, Clock::time_point deadline) {
   const uint64_t viewSeed = 0xcbf29ce484222325ULL ^ (static_cast<uint64_t>(view.rotation & 3) * 0x100000001b3ULL) ^
                             (view.mirror ? 0x9e3779b97f4a7c15ULL : 0ULL);
   auto floorDiv = [](int v) { return v >= 0 ? v / kSection : -((-v + kSection - 1) / kSection); };
-  for (auto &[k, sec] : gSections) sec.cells.clear(), sec.wantHash = 0;
-  for (const BlockCell &b : mesh.blocks) {
+  for (; gNextBlock < mesh.blocks.size(); ++gNextBlock) {
+    if (gNextBlock % 64 == 0 && Clock::now() >= deadline) return false;
+    const BlockCell &b = mesh.blocks[gNextBlock];
     const std::array<int, 3> key{floorDiv(b.x), floorDiv(b.y), floorDiv(b.z)};
     Section &sec = gSections[key];
     sec.origin = {key[0] * kSection, key[1] * kSection, key[2] * kSection};
@@ -274,18 +286,24 @@ void regroup(const HologramMesh &mesh, const Structure &s, const View &view) {
       ++it;
     }
   }
+  return true;
 }
 
-// Tessellates one section into a retained mesh with positions relative to the section origin.
-void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s, const View &view) {
-  freeMesh(sec);
-  sec.built = true;
-  sec.hash = sec.wantHash;
+void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s, const View &view,
+                  Clock::time_point deadline) {
+  if (sec.hash != sec.wantHash || sec.built) {
+    freeMesh(sec);
+    sec.emitted.clear();
+    sec.nextCell = 0;
+    sec.retry = sec.built = false;
+    sec.hash = sec.wantHash;
+  }
+  const size_t previous = sec.emitted.size();
   gUsedFallback = false;
-  gBegin(tess, nullptr, QuadList, static_cast<int>(sec.cells.size() * 24), 0);
+  gBegin(tess, nullptr, QuadList, static_cast<int>((sec.cells.size() - sec.nextCell) * 24), 0);
   float *offset = reinterpret_cast<float *>(static_cast<char *>(tess) + off::Tessellator_postTransformOffset);
-  sec.emitted.clear();
-  for (uint32_t index = 0; index < sec.cells.size(); ++index) {
+  while (sec.nextCell < sec.cells.size() && Clock::now() < deadline) {
+    const uint32_t index = sec.nextCell++;
     const auto &b = sec.cells[index];
     if (b.palette < 0 || static_cast<size_t>(b.palette) >= s.palette.size()) continue;
     if (gEmptyModels.ids.contains(b.palette)) continue;
@@ -307,12 +325,13 @@ void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s,
     const float tx = b.x - sec.origin[0] + 0.5f, ty = b.y - sec.origin[1] + 0.5f, tz = b.z - sec.origin[2] + 0.5f;
     for (size_t i = before; i < after; ++i) pos[i * 3] += tx, pos[i * 3 + 1] += ty, pos[i * 3 + 2] += tz;
   }
-  if (!sec.emitted.empty()) {
+  if (sec.emitted.size() > previous) {
     static constexpr char kName[] = "BE-Matica";
-    sec.mesh = new MeshBuf(gTessEnd(tess, 0, kName, static_cast<int>(sizeof(kName) - 1), 1));
+    sec.parts.push_back(new MeshBuf(gTessEnd(tess, 0, kName, static_cast<int>(sizeof(kName) - 1), 1)));
   }
   gTessClear(tess);
-  sec.retry = gUsedFallback;  // stale: rebuilt once the states can be looked up
+  sec.built = sec.nextCell == sec.cells.size();
+  sec.retry |= gUsedFallback;  // stale: rebuilt once the states can be looked up
 }
 
 // Top of the world matrix stack (column-major mat4), or null.
@@ -336,16 +355,19 @@ float *worldMatrix(void *screenContext) {
 bool drawCached(void *screenContext, void *tess, char *blockTess, void *material, const void *slot0, void *extra,
                 const HologramMesh &mesh, const Structure &s, const View &view, const Vec3f &cam,
                 size_t &drawnSections, NativeCoverage &coverage) {
+  const auto deadline = Clock::now() + kBuildBudget;
   drawnSections = 0;
   if (!gTessEnd || !gRenderMeshTex) return false;
   float *matrix = worldMatrix(screenContext);
   if (!matrix) return false;
   if (mesh.generation != gSectionsGeneration || &s != gSectionsStructure ||
       view.rotation != gSectionsRotation || view.mirror != gSectionsMirror)
-    regroup(mesh, s, view);
+    beginRegroup(mesh, s, view);
+  if (mesh.blocks.empty()) return true;
+  if (gNextBlock < mesh.blocks.size() && !finishRegroup(mesh, view, deadline)) return true;
 
   // Build the nearest stale sections first, a few per frame.
-  if (!gTessBusy(tess)) {
+  if (Clock::now() < deadline && !gTessBusy(tess)) {
     std::vector<std::pair<float, Section *>> stale;
     for (auto &[k, sec] : gSections) {
       if (sec.built && !sec.retry && sec.hash == sec.wantHash) continue;
@@ -357,19 +379,21 @@ bool drawCached(void *screenContext, void *tess, char *blockTess, void *material
     float *offset = reinterpret_cast<float *>(static_cast<char *>(tess) + off::Tessellator_postTransformOffset);
     float savedOffset[3];
     std::memcpy(savedOffset, offset, sizeof(savedOffset));
-    for (size_t i = 0; i < n; ++i) buildSection(*stale[i].second, tess, blockTess, s, view);
+    for (size_t i = 0; i < n && Clock::now() < deadline; ++i)
+      buildSection(*stale[i].second, tess, blockTess, s, view, deadline);
     std::memcpy(offset, savedOffset, sizeof(savedOffset));
   }
 
   float saved[16];
   std::memcpy(saved, matrix, sizeof(saved));
   for (auto &[k, sec] : gSections) {
-    if (!sec.mesh || sec.hash != sec.wantHash) continue;
+    if (sec.parts.empty() || sec.hash != sec.wantHash) continue;
     const float dx = sec.origin[0] - cam.x, dy = sec.origin[1] - cam.y, dz = sec.origin[2] - cam.z;
     const float cx = dx + 8, cy = dy + 8, cz = dz + 8;
     if (cx * cx + cy * cy + cz * cz > kCachedRadius * kCachedRadius) continue;
     for (int r = 0; r < 4; ++r) matrix[12 + r] = saved[12 + r] + dx * saved[r] + dy * saved[4 + r] + dz * saved[8 + r];
-    gMeshRender(sec.mesh, static_cast<char *>(screenContext) + 0x10, material, slot0, 0, 0, extra, nullptr);
+    for (auto *part : sec.parts)
+      gMeshRender(part, static_cast<char *>(screenContext) + 0x10, material, slot0, 0, 0, extra, nullptr);
     for (uint32_t index : sec.emitted) coverage.mark(sec.cells[index]);
     ++drawnSections;
   }

@@ -122,7 +122,7 @@ int unpackAxis(uint64_t v) { return static_cast<int>(v & 0x100000 ? static_cast<
 
 void rebuildLocked() {
   // With the textured view on and the atlas ready the mesh also carries the texture coordinates of every face.
-  const auto atlas = textured::atlasWanted() ? textured::atlas() : nullptr;
+  const auto atlas = textured::atlas();
   std::optional<TextureResolver> resolver;
   if (atlas) resolver.emplace(*atlas);
   // Right block, wrong states: hidden like a built one unless orientation markers show it. A wrong block replaces its
@@ -160,12 +160,12 @@ void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, 
     if (from > 0 && deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= deadline) break;
     const size_t to = std::min(limit, from + kQuadBatch);
     gBegin(tess, nullptr, QuadList, static_cast<int>((to - from) * 4), 0);
-    float lr = -1.0f, lg = -1.0f, lb = -1.0f;
+    float lr = -1.0f, lg = -1.0f, lb = -1.0f, la = -1.0f;
     for (size_t i = from; i < to; ++i) {
       const Quad &q = quads[i];
-      if (q.r != lr || q.g != lg || q.b != lb) {
-        gColor(tess, q.r, q.g, q.b, alpha);
-        lr = q.r, lg = q.g, lb = q.b;
+      if (q.r != lr || q.g != lg || q.b != lb || q.opacity != la) {
+        gColor(tess, q.r, q.g, q.b, alpha * q.opacity);
+        lr = q.r, lg = q.g, lb = q.b, la = q.opacity;
       }
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
     }
@@ -176,12 +176,12 @@ void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, 
 void drawSectionQuads(void *sc, void *tess, void *mat, const HologramMesh &mesh, const std::vector<uint32_t> &secIndices,
                       const Vec3f &cam, float alpha, std::chrono::steady_clock::time_point deadline, const NativeCoverage *native) {
   size_t inBatch = 0, total = 0;
-  float lr = -1.0f, lg = -1.0f, lb = -1.0f;
+  float lr = -1.0f, lg = -1.0f, lb = -1.0f, la = -1.0f;
   auto flush = [&] {
     if (!inBatch) return;
     submit(sc, tess, mat);
     inBatch = 0;
-    lr = lg = lb = -1.0f;
+    lr = lg = lb = la = -1.0f;
   };
   for (uint32_t si : secIndices) {
     const MeshSection &sec = mesh.sections[si];
@@ -194,9 +194,9 @@ void drawSectionQuads(void *sc, void *tess, void *mat, const HologramMesh &mesh,
         gBegin(tess, nullptr, QuadList, static_cast<int>(kQuadBatch * 4), 0);
       }
       const Quad &q = mesh.quads[i];
-      if (q.r != lr || q.g != lg || q.b != lb) {
-        gColor(tess, q.r, q.g, q.b, alpha);
-        lr = q.r, lg = q.g, lb = q.b;
+      if (q.r != lr || q.g != lg || q.b != lb || q.opacity != la) {
+        gColor(tess, q.r, q.g, q.b, alpha * q.opacity);
+        lr = q.r, lg = q.g, lb = q.b, la = q.opacity;
       }
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
       if (++inBatch == kQuadBatch) flush();
@@ -1037,7 +1037,7 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
       gFullCheck = true;
       rebuildLocked();
     }
-    if (gMesh && !gMesh->textured && textured::atlasWanted()) rebuildLocked();  // the atlas became ready
+    if (gMesh && !gMesh->textured && textured::atlas()) rebuildLocked();  // the atlas became ready
     mesh = gMesh;
     markers = gMarkMesh, vs = gVerify;
     if (gStructure && gOriginListener && (!gOriginReported || gOrigin != gReportedOrigin)) {

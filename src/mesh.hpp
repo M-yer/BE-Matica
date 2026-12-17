@@ -19,6 +19,7 @@ struct Vec3f {
 struct Quad {
   Vec3f v[4];
   float r, g, b;
+  float opacity = 1.0f;  // plain fill only, textured sprites have their own alpha
 };
 
 struct Line {

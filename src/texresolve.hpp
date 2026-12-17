@@ -39,6 +39,9 @@ public:
   // False when the block or its texture is unknown; the caller then keeps the plain tint.
   bool resolve(const BlockState &block, Face face, int rotation, bool mirror, FaceTexture &out) const;
 
+  // Average visible texels only. Transparent sprite margins have no colour weight.
+  bool averageColor(const Tile &tile, std::array<float, 3> &rgb) const;
+
 private:
   const TextureAtlas &atlas_;
   bool preferCarried_;

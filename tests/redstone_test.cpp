@@ -1,3 +1,4 @@
+#include "blockmap.hpp"
 #include "mesh.hpp"
 #include "texresolve.hpp"
 
@@ -55,9 +56,51 @@ static void checkMount(const HologramMesh &m, Face facing, float depth) {
     for (auto v : {l.a, l.b}) assert(distance(v) == 0 || distance(v) == depth / 16);
 }
 
+static void checkColors() {
+  TextureAtlas atlas;
+  atlas.width = 4;
+  atlas.height = 1;
+  atlas.rgba = {255, 0, 255, 0, 255, 150, 0, 200, 0, 60, 0, 100, 0, 0, 255, 255};
+  atlas.tiles["gold"] = {{0, 0, 3, 1}};
+  atlas.tiles["side"] = {{3, 0, 1, 1}};
+  atlas.blocks["golden_rail"].faces.fill("gold");
+  atlas.blocks["stone"].faces[2] = "side";
+  atlas.blocks["redstone_wire"].faces.fill("side");
+  TextureResolver resolver(atlas);
+  Structure s;
+  s.size = {4, 1, 1};
+  s.palette = {block("golden_rail"), block("stone"), block("redstone_wire"), block("unknown")};
+  s.layers[0] = {0, 1, 2, 3};
+  auto m = buildMesh(s, {}, {}, 100, nullptr, &resolver);
+  auto plain = buildMesh(s, {}, {}, 100);
+  const auto &rail = m.quads.front();
+  assert(rail.r == 170 / 255.f && rail.g == 120 / 255.f && rail.b == 0 && rail.opacity == 1);
+  const auto &stone = m.quads[1];
+  assert(stone.r == 0 && stone.g == 0 && stone.b == 1);
+  const auto &dust = m.quads[7];
+  assert(dust.r == 1 && dust.g < 0.2f && dust.opacity > 0 && dust.opacity < 0.5f);
+  const auto &unknown = m.quads.back(), &hash = plain.quads.back();
+  assert(unknown.r == hash.r && unknown.g == hash.g && unknown.b == hash.b);
+}
+
 int main() {
+  checkColors();
   constexpr Face faces[] = {Face::Down, Face::Up, Face::North, Face::South, Face::West, Face::East};
   constexpr const char *dirs[] = {"down_east_west", "up_north_south", "north", "south", "west", "east"};
+  // Use the actual litematic conversion table. Java wall facing points away from support.
+  const auto map = BlockMap::forBlocks({"minecraft:stone_button", "minecraft:oak_button", "minecraft:lever"});
+  for (auto name : {"minecraft:stone_button", "minecraft:oak_button", "minecraft:lever"})
+    for (auto face : {"ceiling", "floor", "wall"})
+      for (int d = 2; d < 6; ++d)
+        for (bool powered : {false, true}) {
+          BlockState converted;
+          assert(map.toBedrock(name, {{"face", face}, {"facing", dirs[d]}, {"powered", powered ? "true" : "false"}}, converted));
+          const Face outward = face[0] == 'c' ? Face::Down : face[0] == 'f' ? Face::Up : faces[d];
+          const int depth = converted.name == "minecraft:lever" ? 6 : powered ? 1 : 2;
+          for (int r = 0; r < 4; ++r)
+            for (bool mirror : {false, true})
+              checkMount(single(converted, View{r, mirror}), worldFace(outward, r, mirror), depth);
+        }
   for (int f = 0; f < 6; ++f) {
     auto button = block("stone_button", "facing_direction", nbt::makeInt(nbt::Type::Int, f));
     for (int r = 0; r < 4; ++r)

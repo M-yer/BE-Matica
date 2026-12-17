@@ -59,7 +59,7 @@ out vec4 outColor;
 void main() {
   vec4 t = vUv.x < 0.0 ? vec4(1.0) : texture(uAtlas, vUv);
   if (t.a < 0.05) discard;
-  outColor = vec4(t.rgb * vColor.rgb, t.a * uAlpha);
+  outColor = vec4(t.rgb * vColor.rgb, t.a * vColor.a * uAlpha);
 }
 )";
 
@@ -214,7 +214,7 @@ bool uploadMesh(const HologramMesh &m, const Vec3f &base) {
     for (int k = 0; k < 4; ++k)
       verts.push_back({q.v[k].x - base.x, q.v[k].y - base.y, q.v[k].z - base.z, tex ? uv.uv[k][0] : -1.0f, tex ? uv.uv[k][1] : 0.0f,
                        static_cast<uint8_t>(r * uv.shade * 255.0f), static_cast<uint8_t>(g * uv.shade * 255.0f),
-                       static_cast<uint8_t>(b * uv.shade * 255.0f), 255});
+                       static_cast<uint8_t>(b * uv.shade * 255.0f), static_cast<uint8_t>(tex ? 255 : q.opacity * 255)});
     for (uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) indices.push_back(first + k);
   }
   if (!gl.vao) glGenVertexArrays(1, &gl.vao);

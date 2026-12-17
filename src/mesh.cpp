@@ -175,8 +175,6 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   for (size_t k = 0; k < s.palette.size(); ++k) {
     paletteEmpty[k] = isEmpty(s.palette[k].name) ? 1 : 0;
     shapes[k] = shapeOf(s.palette[k]);
-    if (shapes[k].dust) colors[k] = {1, 0.1f, 0.1f};
-    else tint(s.palette[k].name, colors[k][0], colors[k][1], colors[k][2]);
   }
 
   // Texture of a face by palette entry and world face, looked up once.
@@ -193,6 +191,26 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
     }
     return slot.ok ? &slot.tex : nullptr;
   };
+  // RenderDragon can use atlas colours even when it cannot draw GL textures.
+  for (size_t k = 0; k < s.palette.size(); ++k) {
+    if (paletteEmpty[k]) continue;
+    auto &rgb = colors[k];
+    if (shapes[k].dust) {
+      rgb = {1, 0.1f, 0.1f};
+      continue;
+    }
+    bool sampled = false;
+    if (textures) {
+      for (Face face : {Face::Up, Face::North, Face::South, Face::West, Face::East, Face::Down}) {
+        const auto *ft = faceTexture(k, face);
+        if (ft && textures->averageColor(ft->tile, rgb)) {
+          sampled = true;
+          break;
+        }
+      }
+    }
+    if (!sampled) tint(s.palette[k].name, rgb[0], rgb[1], rgb[2]);
+  }
   constexpr float kShade[6] = {1.0f, 0.5f, 0.8f, 0.8f, 0.6f, 0.6f};  // up, down, north, south, west, east
 
   // Precompute the affine transform (mirror then rotation) once so every inner-loop call is two multiplies.
@@ -303,6 +321,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                   q.v[k] = vertex(kCorner[f][c4][0], kCorner[f][c4][1], kCorner[f][c4][2]);
                 }
                 q.r = c[0], q.g = c[1], q.b = c[2];
+                if (shape.dust) q.opacity = 0.35f;
                 mesh.quads.push_back(q);
                 if (textures) {
                   const Face wf = worldFaces[f];
