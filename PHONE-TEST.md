@@ -63,7 +63,7 @@ Open a new flat creative world. PASS: log `Hologram hooks installed`, `EasyPlace
    orientations right; panel progress climbs to ~100% within ~2 s (not stuck at `0% built`). Log `paste done: ...
    0 failed`. Try a 100k+ structure paste too: no long freeze after it finishes. (BUG-18)
 
-### B5. Textured hologram (BUG-15, BUG-22, BUG-23, BUG-24)
+### B5. Textured hologram (BUG-15, BUG-22, BUG-23, BUG-24, BUG-25, BUG-26)
 1. Settings: `Real block textures (experimental)` ON. PASS: log `Textured cached meshes ...` and
    `Textured material entity_alphablend ...`; ghosts show real textures with real facing (stairs/slabs not default);
    FPS stable while walking. Toggle OFF: back to plain boxes, no crash.
@@ -74,6 +74,17 @@ Open a new flat creative world. PASS: log `Hologram hooks installed`, `EasyPlace
    Watch the first frames, then walk toward and away from a landmark about 100 blocks away. Within box range,
    pending and out-of-native-range sections should show tinted faces until their textures appear. Check for
    gaps, stale blocks or double fill after a move. Confirm stable FPS. Normal box distance and face limits apply.
+4. On 1.26.71.1 with textures on, confirm the atlas loaded and the log says `Textured path: cached section meshes`.
+   In Slime Farm V2 compare golden rails, dust, comparators, levers and buttons side by side. Expect gold/brown
+   rails, grey comparators, wood or stone controls and translucent red dust. Raise opacity to 100% and confirm
+   the surface under dust still shows through. Compare with plain fill after switching textures off.
+5. Load equivalent .mcstructure and .litematic button and lever fixtures with full support blocks on all six
+   faces. Inspect edge-on, including pressed buttons, then rotate and mirror. Check for a gap or wrong support
+   in both render modes. If reproduced, save the file, coordinates, view transform and a side screenshot.
+6. Cold-load the 191,048-block Castlevania castle with textures on. Save the first cached draw time and later
+   section counts. Compare against 16,230 µs on the SM-A146B. The 4 ms deadline covers grouping and building,
+   while the logged draw includes native submission. Initial zero native sections are OK if box faces show.
+   Move and rotate during warm-up. Check for a stall, duplicated parts or permanently missing nearby sections.
 
 ### B6. Large file + map art (BUG-04, BUG-07)
 1. Load a >30 MB schematic (push to `BE-Matica/structures`). PASS: loads (or a clear `not enough free memory ...`

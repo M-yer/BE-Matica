@@ -255,3 +255,10 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - `9e136ce` documented BUG-23 and BUG-24 and PHONE-TEST.md B5. Phone verification pending for both.
 - Offline NDK r28c arm64-v8a Release build linked `build/libBEMatica.so` for Android 28 with zero warnings (`cmake --build build -j1`).
 - `CXX=clang++ LP_NUM_THREADS=1 BEMATICA_DEPS=../BE-Matica/build/_deps NDK=<SDK>/ndk/28.2.13676358 bash scripts/test.sh` passed with no skips, including fallback, redstone, panel, texture, Mesa GLES and map art. Atlas reported unreadable cake and hanging pale moss middle/tip files in the sample pack. Next, run B5 on 1.26.70.3.
+
+## 2026-12-17 — Hitman report B (fix/hitman-1217, local only)
+- Reviewed four screenshots and the SM-A146B 1.26.71.1 log. GL unavailable, 1,386 atlas textures loaded. The 191,048-block castle drew 2/312 sections in 16,230 µs, later 138/311 and 102/311. Confirmed H4 only masks submitted cells. Pending and distant faces remain eligible within box radius, 32,768 faces and the submission deadline.
+- `c967552` uses alpha-weighted atlas colours per palette entry, retaining hash colours for unresolved textures and red dust at 35% plain opacity. A 4 ms cooperative deadline now spans grouping and up to two native section builds. Partial meshes retain only emitted cells. Individual game calls and final submission can extend total draw time.
+- B4 mounting semantics agreed across Bedrock states and Java BlockMap. Added 576 converted button/lever cases including pressed/powered, rotations and mirrors. No facing change. Device report remains unverified.
+- Full `CXX=clang++ LP_NUM_THREADS=1 BEMATICA_DEPS=../BE-Matica/build/_deps NDK=<SDK>/ndk/28.2.13676358 bash scripts/test.sh` passed without skips, including Mesa GLES. Sample atlas still reports three unreadable cake and hanging moss files. A temporary stub-clock harness checked grouping, 4,096 cells over 111 parts, replacement and cleanup. `cmake --build build -j1` linked Android 28 arm64-v8a Release with zero warnings.
+- Next run PHONE-TEST.md B5 steps 4–6 on device for BUG-22, BUG-25 and BUG-26. No push or merge.

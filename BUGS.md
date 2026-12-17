@@ -2,7 +2,7 @@
 
 Triaged on 2026-12-14 against branch `night/discord-bugs` (`HEAD` = `d988af6`, includes `f6cd306` and `a12723d`).
 Merged all three fixer branches on 2026-12-15: Group A (`476f9e1`), Group B (`1a79ea7`, merged at `6bfa249`), Group C (`c20995b`, merged at `4afadc6`), plus cross-group integration fix `e17f711` (`off::BlockSource_vtSetBlock` `0xF8`→`0x100`).
-Summary across the 25 tracked bugs (`BUG-01`..`BUG-24`, incl. `BUG-03a`/`03b`): **0 `open`**, **0 `partial`**, **3 `fixed`** (host-verified: `BUG-05`, `BUG-06`, `BUG-11`), **22 `fix-untested`** (awaiting device checks P1–P14).
+Summary across the 27 tracked bugs (`BUG-01`..`BUG-26`, incl. `BUG-03a`/`03b`): **0 `open`**, **0 `partial`**, **3 `fixed`** (host-verified: `BUG-05`, `BUG-06`, `BUG-11`), **24 `fix-untested`** (awaiting device checks P1–P16).
 Sources collected:
 1. `progress.md` and `BRIEF-NIGHT.md` (Discord bug reports + investigation findings).
 2. Public bug reports on `https://projects.1mayer.com` (BE-Matica category: `/reports/1`–`/reports/4`, read-only).
@@ -47,6 +47,8 @@ Status legend:
 | BUG-22 | B | `BRIEF-redstone.md`, forum report #7 (hitman, Samsung A14, Android 15, MC "26.60+") | Redstone-family blocks (dust, repeaters, comparators, torches, levers, rails, tripwire, pressure plates) do not show in the hologram preview; buttons float out of alignment. | fix-untested | `42254a8`, `2765b95`, `f7bde50` | Root cause: in textured mode on 1.26 (`BlockTessellator::appendTessellatedBlock`), the inventory block model emits 0 vertices for flat/non-cube redstone blocks and centers buttons/levers/torches at `(0.5, 0.5, 0.5)` instead of mounting them on their support face, while `hologram.cpp` suppressed all fill quads once native textured blocks drew; in atlas mode, `oak_button`/`oak_pressure_plate`/`trip_wire`/`redstone_dust`/`powered_rail`/`repeater`/`comparator` lacked canonical mappings, dust lacked red tint, rails/repeaters/comparators lacked state-driven texture variants/rotations, and torch/lever sprites had transparent margins. Fixed in `42254a8` (shaped non-cube boxes & flat quads with flush mounting in `src/mesh.cpp`/`mesh.hpp`, `partialQuads` pass alongside native models in `src/hologram.cpp`, redstone texture resolution/UVs/tinting in `src/texresolve.cpp`/`glquads.cpp`), `2765b95` (immediate version-needed toast and status-race guard on MC 1.26.60–1.26.66 where `RenderLevel`/`BlockLookupByName` match 0 times), and `f7bde50` (`tests/redstone_test.cpp`, expanded `texture_test`/`glquads_test`, offline rendered `docs/redstone-hologram.png`). Verified: full `scripts/test.sh` (all 17 host suites pass incl. `redstone_test`, `texture_test`, Mesa GLES3 `glquads_test`), `cmake --build build -j 1` (0 warnings, `libBEMatica.so`), visual check of `docs/redstone-hologram.png`. Awaits **Phone Check P12**. |
 | BUG-23 | B | Hitman, 2026-12-17 H3 (Samsung A14) | Brewing stands and block actors disappear in textured mode. | fix-untested | `64277cd` | Added approximate shapes for brewing stands and other non-cubes. Both native paths cache empty models by palette ID for the current mesh and leave their exposed faces available for tinted fill. See P13. |
 | BUG-24 | B | Hitman, 2026-12-17 H4 (castle) | Parts of large textured builds show only outlines while sections build or leave native range. | fix-untested | `64277cd` | Only submitted models suppress box faces. Nearest-first selection counts remaining faces within the normal box radius and keeps the 32,768-face and 4 ms submission budgets. See P14. |
+| BUG-25 | B | Hitman B1/B2, SM-A146B, MC 1.26.71.1 | Pink rails and comparators, yellow-green controls and solid red dust on the cached native path. | fix-untested | `c967552` | Average visible atlas texels per palette entry, prefer top then sides. Plain dust uses 35% of fill alpha. See P15. |
+| BUG-26 | B | Hitman B3, same device | First cached castle draw took 16,230 µs for 2/312 sections. | fix-untested | `c967552` | Grouping and tessellation share a 4 ms cooperative deadline. Dense sections resume from the next cell. See P16. |
 
 ---
 
@@ -118,6 +120,8 @@ Do not guess or mark phone-only checks passed without executing these on the tes
   3. On MC 1.26.60–1.26.66 (if available): confirm startup and panel taps show `"This BE-Matica needs Minecraft 1.26.70"` toast and Settings keeps the version-needed status message.
 - **P13 (BUG-23)** — Run PHONE-TEST.md B5 step 2 with nearby full blocks for comparison.
 - **P14 (BUG-24)** — Run PHONE-TEST.md B5 step 3 during cache warm-up and while crossing the native radius.
+- **P15 (BUG-25 and BUG-22 follow-up)** — Run PHONE-TEST.md B5 steps 4–5. B4 floating buttons did not reproduce in host geometry. Java BlockMap and Bedrock agree on outward facing. No direction reversal was applied.
+- **P16 (BUG-26)** — Run PHONE-TEST.md B5 step 6. Record cold and steady timings separately. Game calls already in progress can finish after the deadline.
 
 ---
 
