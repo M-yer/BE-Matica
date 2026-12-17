@@ -21,7 +21,7 @@ static HologramMesh single(const BlockState &b, View v = {}) {
   TextureAtlas empty;
   TextureResolver resolver(empty);
   auto m = buildMesh(s, {}, v, 100, nullptr, &resolver);
-  assert(m.blocks.empty() && m.partialQuads.size() == m.quads.size() && !m.quads.empty() && m.uvs.size() == m.quads.size());
+  assert(m.blocks.empty() && !m.quads.empty() && m.uvs.size() == m.quads.size());
   assert(m.sections.size() == 1 && m.sections.front().quadCount == m.quads.size());
   for (const auto &uv : m.uvs) assert(uv.uv[0][0] < 0);
   return m;
@@ -100,8 +100,8 @@ int main() {
     s.layers[0].assign(27, 1);
     s.layers[0][13] = 0;
     auto m = buildMesh(s, {}, {}, 100);
-    assert(m.quads.size() == 26 + 6 && m.blocks.size() == 1 && m.partialQuads.size() == 26);
-    for (auto i : m.partialQuads) assert(i < 13 || i >= 19);
+    assert(m.quads.size() == 26 + 6 && m.blocks.size() == 1);
+    assert(m.blocks[0].quadStart == 13 && m.blocks[0].quadCount == 6);
   }
   std::puts("redstone_test: all passed");
 }

@@ -16,6 +16,8 @@ for source in "${CORE_SRC[@]}"; do
 done
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tests/redstone_test.cpp -lz -o build/host-tests/redstone_test
 build/host-tests/redstone_test
+"${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tests/fallback_test.cpp -lz -o build/host-tests/fallback_test
+build/host-tests/fallback_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tests/mcstructure_test.cpp -lz -o build/host-tests/mcstructure_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tests/capture_test.cpp -lz -o build/host-tests/capture_test
 "${CXX:-c++}" "${CXXFLAGS[@]}" "${CORE[@]}" tests/litematic_test.cpp -lz -o build/host-tests/litematic_test

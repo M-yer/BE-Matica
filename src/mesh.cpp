@@ -53,6 +53,37 @@ Shape shapeOf(const BlockState &block) {
     default: return {{a, 0, b}, {16 - a, depth, 16 - b}, false};
     }
   };
+  if (name == "brewing_stand") return mounted(1, 10, 10, 14);
+  if (name == "hopper") return mounted(0, 16, 16, 12);
+  if (name == "cauldron" || name.ends_with("_cauldron")) return mounted(1, 15, 15, 16);
+  if (name == "flower_pot" || name.starts_with("potted_")) return mounted(1, 6, 6, 6);
+  if (name == "lantern" || name == "soul_lantern") return mounted(state("hanging").i ? 0 : 1, 6, 6, 9);
+  if (name == "chain" || name == "iron_chain" || name.ends_with("copper_chain")) {
+    const auto &axis = state("pillar_axis").s;
+    return mounted(axis == "x" ? 4 : axis == "z" ? 2 : 1, 3, 3, 16);
+  }
+  const auto &dir = state("facing_direction");
+  const int facing = dir.type == nbt::Type::String ? compass(dir.s) : int(dir.i);
+  if (name == "end_rod") return mounted(facing, 4, 4, 16);
+  if (name == "candle" || name.ends_with("_candle")) {
+    const float width = state("candles").i ? 6 : 2;
+    return mounted(1, width, width, 6);
+  }
+  if (name == "anvil" || name.ends_with("_anvil"))
+    return (state("direction").i & 1) ? mounted(1, 16, 10, 16) : mounted(1, 10, 16, 16);
+  if (name == "bell") return mounted(state("attachment").s == "hanging" ? 0 : 1, 10, 10, 13);
+  if (name == "grindstone") return mounted(1, 10, 12, 16);
+  if (name == "lectern") return mounted(1, 14, 14, 15);
+  if (name == "enchanting_table" || name == "enchantment_table") return mounted(1, 16, 16, 12);
+  if (name == "sign" || name.ends_with("_sign") || name == "banner" || name.ends_with("_banner")) {
+    const bool banner = name.ends_with("banner");
+    if (name.find("wall_") != name.npos) return mounted(facing, 14, banner ? 16 : 8, 2);
+    return mounted(name.ends_with("hanging_sign") ? 0 : 1, 14, 2, 16);
+  }
+  if (name == "skull" || name.ends_with("_skull") || (name.ends_with("_head") && name != "piston_head"))
+    return mounted(facing >= 2 ? facing : 1, 8, 8, 8);
+  if (name == "bed" || name.ends_with("_bed")) return mounted(1, 16, 16, 9);
+  if (name == "chest" || name == "ender_chest" || name == "trapped_chest") return mounted(1, 14, 14, 14);
   if (name.ends_with("_button")) {
     const auto &f = state("facing_direction");
     return mounted(f.type == nbt::Type::String ? compass(f.s) : int(f.i), 6, 4, state("button_pressed_bit").i ? 1 : 2);
@@ -240,7 +271,6 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
         const int ex = std::min(bx + kSec, sx), ey = std::min(by + kSec, sy), ez = std::min(bz + kSec, sz);
         const uint32_t qStart = static_cast<uint32_t>(mesh.quads.size());
         const uint32_t lStart = static_cast<uint32_t>(mesh.blockLines.size());
-        const uint32_t pStart = static_cast<uint32_t>(mesh.partialQuads.size());
         bool hitLimit = false;
         for (int x = bx; x < ex && !hitLimit; ++x)
           for (int y = by; y < ey && !hitLimit; ++y)
@@ -255,6 +285,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                                y + (b ? shape.hi.y : shape.lo.y) / 16,
                                z + (d ? shape.hi.z : shape.lo.z) / 16);
               };
+              const auto first = static_cast<uint32_t>(mesh.quads.size());
               bool exposed = false;
               const std::array<int, 3> cell = cellOf(x, y, z);
               for (int f = 0; f < (shape.flat() ? 1 : 6); ++f) {
@@ -272,7 +303,6 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                   q.v[k] = vertex(kCorner[f][c4][0], kCorner[f][c4][1], kCorner[f][c4][2]);
                 }
                 q.r = c[0], q.g = c[1], q.b = c[2];
-                if (!shape.cube) mesh.partialQuads.push_back(static_cast<uint32_t>(mesh.quads.size()));
                 mesh.quads.push_back(q);
                 if (textures) {
                   const Face wf = worldFaces[f];
@@ -315,14 +345,15 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                   }
                 }
               }
-              if (exposed && shape.cube) mesh.blocks.push_back({cell[0], cell[1], cell[2], pal});
+              if (exposed && shape.cube) mesh.blocks.push_back({cell[0], cell[1], cell[2], pal, first,
+                                                          static_cast<uint32_t>(mesh.quads.size()) - first});
               if (hitLimit) break;
             }
         const uint32_t qCount = static_cast<uint32_t>(mesh.quads.size()) - qStart;
         const uint32_t lCount = static_cast<uint32_t>(mesh.blockLines.size()) - lStart;
         if (qCount || lCount) {
           mesh.sections.push_back({toWorld(0.5f * (bx + ex), 0.5f * (by + ey), 0.5f * (bz + ez)), qStart, qCount,
-                                   lStart, lCount, pStart, static_cast<uint32_t>(mesh.partialQuads.size()) - pStart});
+                                   lStart, lCount});
         }
         if (hitLimit) goto outline;
       }
@@ -348,7 +379,7 @@ outline:
 
 void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f &cam, float quadRadius, float lineRadius,
                            size_t maxQuads, size_t maxLines, std::vector<uint32_t> &quadSections,
-                           std::vector<uint32_t> &lineSections, bool partialOnly) {
+                           std::vector<uint32_t> &lineSections, const NativeCoverage *native) {
   quadSections.clear();
   lineSections.clear();
   if (sections.empty()) return;
@@ -368,7 +399,7 @@ void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f
   size_t qUsed = 0, lUsed = 0;
   for (const auto &[d2, idx] : cand) {
     const auto &sec = sections[idx];
-    const auto count = partialOnly ? sec.partialCount : sec.quadCount;
+    const auto count = native ? native->missing(sec) : sec.quadCount;
     if (count && d2 <= qMax2 && qUsed < maxQuads) {
       quadSections.push_back(idx);
       qUsed += count;

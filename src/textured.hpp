@@ -37,9 +37,25 @@ bool captureViewProjection(float out[16]);
 bool drawAtlas(const HologramMesh &mesh, const std::array<int, 3> &origin, const Vec3f &cam, float alpha, const float viewProj[16]);
 bool enabled();
 
+// Palette indices are local to a mesh. Avoid retrying empty inventory models on every cell.
+struct EmptyModels {
+  uint64_t generation = 0;
+  std::unordered_set<int32_t> ids;
+
+  void begin(uint64_t current) {
+    if (generation != current) ids.clear();
+    generation = current;
+  }
+  bool emitted(int32_t palette, size_t before, size_t after) {
+    if (after > before) return true;
+    ids.insert(palette);
+    return false;
+  }
+};
+
 // Draws the blocks near the camera relative to it. `levelRenderer` holds the block atlas and the ClientInstance.
 // Returns false when it could not draw (pieces missing, texture not found), so the caller can fall back to boxes.
-bool draw(void *screenContext, void *tess, const char *levelRenderer, const char *lrp, const std::vector<BlockCell> &blocks,
-          const Structure &s, const View &view, const Vec3f &cam);
+bool draw(void *screenContext, void *tess, const char *levelRenderer, const char *lrp, const HologramMesh &mesh,
+          const Structure &s, const View &view, const Vec3f &cam, NativeCoverage &coverage);
 
 }  // namespace bematica::textured

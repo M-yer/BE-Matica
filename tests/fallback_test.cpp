@@ -1,0 +1,73 @@
+#include "textured.hpp"
+
+#include <cassert>
+#include <cstdio>
+
+using namespace bematica;
+
+static BlockState block(const char *name) {
+  return {std::string("minecraft:") + name, nbt::makeCompound()};
+}
+
+int main() {
+  for (auto name : {"brewing_stand", "hopper", "cauldron", "water_cauldron", "flower_pot", "lantern",
+                    "soul_lantern", "chain", "iron_chain", "end_rod", "candle", "red_candle", "anvil",
+                    "damaged_anvil", "bell", "grindstone", "lectern", "enchanting_table", "standing_sign",
+                    "oak_wall_sign", "spruce_hanging_sign", "standing_banner", "wall_banner", "skull",
+                    "skeleton_skull", "player_head", "bed", "blue_bed", "chest", "ender_chest", "trapped_chest"}) {
+    Structure s;
+    s.size = {2, 1, 1};
+    s.palette = {block(name), block("stone")};
+    s.layers[0] = {0, 1};
+    auto m = buildMesh(s, {}, View{1, true}, 12);
+    assert(m.quads.size() == 12 && m.blocks.size() == 1);
+    assert(m.blocks[0].palette == 1 && m.blocks[0].quadStart == 6 && m.blocks[0].quadCount == 6);
+    Vec3f lo{2, 2, 2}, hi{};
+    for (int i = 0; i < 6; ++i)
+      for (auto v : m.quads[i].v) {
+        lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
+        hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
+      }
+    const float volume = (hi.x - lo.x) * (hi.y - lo.y) * (hi.z - lo.z);
+    assert(volume > 0 && volume < 1);
+    if (s.palette[0].name == "minecraft:brewing_stand") assert(lo.y == 0 && hi.y == 14.0f / 16);
+  }
+
+  // A single local section crosses x=0. Only its first cell has a native model this frame.
+  Structure s;
+  s.size = {101, 1, 1};
+  s.palette = {block("stone"), block("unknown_actor"), block("brewing_stand"), block("air")};
+  s.layers[0].assign(101, 3);
+  s.layers[0][0] = s.layers[0][4] = s.layers[0][100] = 0;
+  s.layers[0][2] = 1;
+  s.layers[0][6] = 2;
+  auto m = buildMesh(s, {-1, 0, 0}, {}, 100);
+  assert(m.sections.size() == 2 && m.blocks.size() == 4);
+  textured::EmptyModels empty;
+  empty.begin(m.generation);
+  NativeCoverage native;
+  native.reset(m.quads.size());
+  if (empty.emitted(0, 0, 24)) native.mark(m.blocks[0]);
+  if (empty.emitted(1, 24, 24)) native.mark(m.blocks[1]);
+  empty.begin(m.generation);
+  assert(empty.ids.contains(1) && !empty.ids.contains(0));
+  assert(native.missing(m.sections[0]) == 18 && native.missing(m.sections[1]) == 6);
+  std::vector<uint32_t> faces, lines;
+  auto select = [&](size_t budget) {
+    selectVisibleSections(m.sections, {}, 96, 48, budget, 0, faces, lines, &native);
+  };
+  select(18);
+  assert(faces.size() == 1 && faces[0] == 0);
+  select(19);  // covered faces must not consume the budget before the section beyond 96
+  assert(faces.size() == 2 && faces[1] == 1);
+  native.mark(m.blocks[2]);
+  native.mark(m.blocks[3]);
+  select(100);
+  assert(faces.size() == 1 && native.missing(m.sections[0]) == 12);
+  native.reset(m.quads.size());
+  select(100);
+  assert(faces.size() == 2 && native.missing(m.sections[0]) == 24);
+  empty.begin(m.generation + 1);
+  assert(empty.ids.empty());
+  std::puts("fallback_test: all passed");
+}
