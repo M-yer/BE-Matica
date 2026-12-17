@@ -1,4 +1,4 @@
-# BE-Matica phone test: `night/discord-bugs` (19 fix-untested rows in BUGS.md)
+# BE-Matica phone test: `fix/hitman-1217` (22 fix-untested rows in BUGS.md)
 
 One session, in this order. Phone: Infinix X670, MC 1.26.70.3, LeviLauncher 1.7.7. Build: `release/BE-Matica.levipack`.
 Keep a log running the whole time: `adb logcat -s BE-Matica > bm.log`. Mark each line PASS/FAIL with a one-line note.
@@ -63,10 +63,17 @@ Open a new flat creative world. PASS: log `Hologram hooks installed`, `EasyPlace
    orientations right; panel progress climbs to ~100% within ~2 s (not stuck at `0% built`). Log `paste done: ...
    0 failed`. Try a 100k+ structure paste too: no long freeze after it finishes. (BUG-18)
 
-### B5. Textured hologram (BUG-15)
+### B5. Textured hologram (BUG-15, BUG-22, BUG-23, BUG-24)
 1. Settings: `Real block textures (experimental)` ON. PASS: log `Textured cached meshes ...` and
    `Textured material entity_alphablend ...`; ghosts show real textures with real facing (stairs/slabs not default);
    FPS stable while walking. Toggle OFF: back to plain boxes, no crash.
+2. With textures ON, load stone beside brewing stands, hoppers, signs, banners, skulls, beds and chests.
+   Rotate, mirror and switch layers. Check that each ghost has visible faces, stone stays textured, and no
+   extra box covers it. Turn textures OFF and compare the approximate shapes. Also run BUGS.md P12 for redstone.
+3. Re-enable textures. Load a sparse build spanning 120+ blocks at an origin offset from the 16-block grid.
+   Watch the first frames, then walk toward and away from a landmark about 100 blocks away. Within box range,
+   pending and out-of-native-range sections should show tinted faces until their textures appear. Check for
+   gaps, stale blocks or double fill after a move. Confirm stable FPS. Normal box distance and face limits apply.
 
 ### B6. Large file + map art (BUG-04, BUG-07)
 1. Load a >30 MB schematic (push to `BE-Matica/structures`). PASS: loads (or a clear `not enough free memory ...`
