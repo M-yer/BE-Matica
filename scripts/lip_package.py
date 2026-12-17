@@ -11,7 +11,7 @@ mcmod, out = Path(sys.argv[1]), Path(sys.argv[2])
 manifest = json.loads(zipfile.ZipFile(mcmod).read("manifest.json"))
 name, version = manifest["name"], manifest["version"]
 lip = f'''format = 4
-id = "projects.1mayer.com/bematica"
+id = "projects.1mayer.com/lip/bematica"
 version = "{version}"
 
 [info]
