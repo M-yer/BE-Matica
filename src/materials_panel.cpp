@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cstring>
 #include "materials_panel.hpp"
 
@@ -455,6 +456,9 @@ void icon(std::vector<mm::DrawCommand> &cmds, Icon which, float x, float y, floa
 
 }  // namespace
 
+static std::array<std::atomic<float>, 4> gPanelRect{};
+std::array<float, 4> panelRect() { return {gPanelRect[0], gPanelRect[1], gPanelRect[2], gPanelRect[3]}; }
+
 void MaterialsPanel::redrawLocked() {
   std::vector<mm::DrawCommand> cmds;
   controls_.clear();
@@ -762,6 +766,9 @@ void MaterialsPanel::redrawLocked() {
       cmds.push_back(std::move(cmd));
     }
   }
+  const bool shown = visible_ && open_;
+  const float area[4] = {x_, y_, w_, h_};
+  for (int k = 0; k < 4; ++k) gPanelRect[k] = shown ? area[k] : 0;
   // The toast goes last so it is never hidden under the panel.
   if (!toast_.empty()) {
     const float font = sh * 0.04f;

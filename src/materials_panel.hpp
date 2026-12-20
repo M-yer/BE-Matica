@@ -5,6 +5,7 @@
 
 #include <pl/Input.hpp>
 
+#include <array>
 #include <functional>
 #include <mutex>
 #include <set>
@@ -12,6 +13,9 @@
 #include <vector>
 
 namespace bematica {
+
+// Where the open panel is on screen (x, y, w, h), all 0 while it is closed. Any thread.
+std::array<float, 4> panelRect();
 
 // Floating control panel, on screen while the Controls module is on. The header shows build progress,
 // switches between the Move and Blocks tabs, collapses the panel and drags it around. Move holds the nudge,

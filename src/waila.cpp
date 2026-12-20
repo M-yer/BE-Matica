@@ -1,5 +1,7 @@
 #include "waila.hpp"
 
+#include "materials_panel.hpp"
+
 #include <pl/ModMenu.hpp>
 
 #include <algorithm>
@@ -81,7 +83,11 @@ void LookCard::update(const hologram::LookInfo &info) {
     if (info.inside) w = std::max(w, textWidth(wants, font));
     w += font * 1.6f;
     const float h = pad * 2 + font + (info.inside ? lineH : 0);
-    const float x = (sw - w) / 2, y = sh * 0.085f;
+    float x = (sw - w) / 2;
+    const float y = sh * 0.085f;
+    // Beside the control panel rather than over its buttons.
+    if (const auto [px, py, pw, ph] = panelRect(); pw > 0 && x < px + pw && x + w > px && y < py + ph && y + h > py)
+      x = px + pw + pad + w <= sw ? px + pw + pad : std::max(0.0f, px - pad - w);
     const float edge = std::max(1.0f, std::round(font * 0.06f));
     card(cmds, x, y, w, h, font * 0.6f, edge, kPanel, kBorder);
     text(cmds, x + (w - textWidth(info.name, font)) / 2, y + pad, font, kText, info.name);
