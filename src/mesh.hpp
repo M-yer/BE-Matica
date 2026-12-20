@@ -12,6 +12,9 @@ namespace bematica {
 
 class TextureResolver;
 
+// Faces kept in one mesh. Bounds memory (~100 MB at the cap); a bigger structure loses its high-X side, see `truncated`.
+constexpr size_t kMaxMeshQuads = 800000;
+
 struct Vec3f {
   float x, y, z;
 };
@@ -61,6 +64,7 @@ struct NativeCoverage {
 struct HologramMesh {
   uint64_t generation = 0;        // unique per built mesh, so cached GPU copies can tell meshes apart
   bool textured = false;          // built with a TextureResolver: `uvs` is parallel to `quads`
+  bool truncated = false;         // hit `maxQuads`, part of the structure is missing
   bool hasOutlines = true;        // true when `blockLines` was populated
   std::vector<QuadUv> uvs;
   std::vector<Quad> quads;        // block faces, world coordinates (contiguous per section)

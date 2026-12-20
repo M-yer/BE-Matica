@@ -91,5 +91,17 @@ int main() {
   assert(faces.size() == 2 && native.missing(m.sections[0]) == 24);
   empty.begin(m.generation + 1);
   assert(empty.ids.empty());
+
+  // A 400k-face build (Hitman's castle has 316k) must keep its far X side; the old 200k cap cut it in half.
+  Structure big;
+  big.size = {160, 64, 14};
+  big.palette = {block("stone"), block("air")};
+  for (int x = 0; x < 160; ++x)
+    for (int y = 0; y < 64; ++y)
+      for (int z = 0; z < 14; ++z) big.layers[0].push_back((x + y + z) % 2);
+  auto whole = buildMesh(big, {}, {}, kMaxMeshQuads, nullptr, nullptr, false);
+  assert(whole.quads.size() == 160 * 64 * 14 / 2 * 6 && !whole.truncated);
+  assert(std::any_of(whole.blocks.begin(), whole.blocks.end(), [](auto &b) { return b.x == 159; }));
+  assert(buildMesh(big, {}, {}, 200000, nullptr, nullptr, false).truncated);
   std::puts("fallback_test: all passed");
 }

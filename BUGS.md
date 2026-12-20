@@ -2,7 +2,7 @@
 
 Triaged on 2026-12-14 against branch `night/discord-bugs` (`HEAD` = `d988af6`, includes `f6cd306` and `a12723d`).
 Merged all three fixer branches on 2026-12-15: Group A (`476f9e1`), Group B (`1a79ea7`, merged at `6bfa249`), Group C (`c20995b`, merged at `4afadc6`), plus cross-group integration fix `e17f711` (`off::BlockSource_vtSetBlock` `0xF8`→`0x100`).
-Summary across the 27 tracked bugs (`BUG-01`..`BUG-26`, incl. `BUG-03a`/`03b`): **0 `open`**, **0 `partial`**, **3 `fixed`** (host-verified: `BUG-05`, `BUG-06`, `BUG-11`), **24 `fix-untested`** (awaiting device checks P1–P16).
+Summary across the 28 tracked bugs (`BUG-01`..`BUG-27`, incl. `BUG-03a`/`03b`): **0 `open`**, **0 `partial`**, **3 `fixed`** (host-verified: `BUG-05`, `BUG-06`, `BUG-11`), **25 `fix-untested`** (awaiting device checks P1–P17).
 Sources collected:
 1. `progress.md` and `BRIEF-NIGHT.md` (Discord bug reports + investigation findings).
 2. Public bug reports on `https://projects.1mayer.com` (BE-Matica category: `/reports/1`–`/reports/4`, read-only).
@@ -49,6 +49,7 @@ Status legend:
 | BUG-24 | B | Hitman, 2026-12-17 H4 (castle) | Parts of large textured builds show only outlines while sections build or leave native range. | fix-untested | `64277cd` | Only submitted models suppress box faces. Nearest-first selection counts remaining faces within the normal box radius and keeps the 32,768-face and 4 ms submission budgets. See P14. |
 | BUG-25 | B | Hitman B1/B2, SM-A146B, MC 1.26.71.1 | Pink rails and comparators, yellow-green controls and solid red dust on the cached native path. | fix-untested | `c967552` | Average visible atlas texels per palette entry, prefer top then sides. Plain dust uses 35% of fill alpha. See P15. |
 | BUG-26 | B | Hitman B3, same device | First cached castle draw took 16,230 µs for 2/312 sections. | fix-untested | `c967552` | Tessellation has a 4 ms cooperative deadline; grouping finishes in one frame so native models never blank out. Dense sections resume from the next cell. See P16. |
+| BUG-27 | B | Hitman, 2026-12-20, v0.2.3, SM-A146B (castle 160x224x192) | Half of a large structure is missing in every style. | fix-untested | v0.2.4 | The mesh stopped at 200,000 faces in X order. The castle has 316,440, so everything past X=80 of 160 was never built. Cap is now 800,000 (logged when hit), range 96 to 192 blocks, native meshes limited to the nearest 200,000 blocks. See P17. |
 
 ---
 
@@ -122,6 +123,7 @@ Do not guess or mark phone-only checks passed without executing these on the tes
 - **P14 (BUG-24)** — Run PHONE-TEST.md B5 step 3 during cache warm-up and while crossing the native radius.
 - **P15 (BUG-25 and BUG-22 follow-up)** — Run PHONE-TEST.md B5 steps 4–5. B4 floating buttons did not reproduce in host geometry. Java BlockMap and Bedrock agree on outward facing. No direction reversal was applied.
 - **P16 (BUG-26)** — Run PHONE-TEST.md B5 step 6. Record cold and steady timings separately. Game calls already in progress can finish after the deadline.
+- **P17 (BUG-27)** — Load Hitman's castle in textured mode: both halves appear, compare FPS and placement hitching with v0.2.3.
 
 ---
 

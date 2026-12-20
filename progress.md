@@ -267,3 +267,9 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - Merged fix/hitman-1217. Review found two problems in the new budgeted build, both fixed: split regrouping blanked native models (and could restart forever while placing), and an unknown block made its section rebuild every frame. Unknown blocks no longer retry; other retries back off 1→32 s.
 - Anvils read `minecraft:cardinal_direction`; a button without a stored facing sits on the floor. fallback_test covers both.
 - Not device-tested. Hitman's second-report log and screenshots stay off the public repo (local branch docs/hitman-b-private).
+
+## 2026-12-20 — v0.2.4: half of big structures missing (BUG-27)
+- Root cause, reproduced on Hitman's litematic: `kMaxQuads` 200,000 cut the mesh at X=80 of 160 (316,440 faces needed). BUG-24 was a different problem (sections still building / out of range).
+- Cap 800,000 faces, draw range 96 -> 192 blocks, native meshes capped at the nearest 200,000 blocks, warning logged when the cap is hit. Regression test in fallback_test.
+- Full host tests pass, arm64 build clean. Not device-tested: watch FPS and the hitch on block placement (castle mesh rebuild on the laptop 118 -> 122 ms).
+- Known limit: plain box mode still draws only the nearest 32,768 faces per frame, so very big builds stay partial there. Textured mode is not affected.

@@ -157,6 +157,11 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   mesh.generation = ++generations;
   mesh.textured = textures != nullptr;
   mesh.hasOutlines = buildOutlines;
+  // Rebuilds while building a schematic are nearly the same size: skip the vector regrowth.
+  static std::atomic<size_t> lastQuads{0}, lastLines{0};
+  mesh.quads.reserve(lastQuads);
+  if (textures) mesh.uvs.reserve(lastQuads);
+  if (buildOutlines) mesh.blockLines.reserve(lastLines);
   const int sx = s.size[0], sy = s.size[1], sz = s.size[2];
   const int rot = ((view.rotation % 4) + 4) % 4;
 
@@ -345,7 +350,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                 }
                 exposed = true;
               }
-              if (exposed && buildOutlines && mesh.blockLines.size() < maxQuads) {
+              if (exposed && buildOutlines && mesh.blockLines.size() < maxQuads * 3) {
                 // The 12 unit edges of the block in canonical structure-local (vertex, axis) form.
                 static constexpr int kCanon[12][4] = {
                     {0, 0, 0, 0}, {0, 0, 1, 0}, {0, 1, 0, 0}, {0, 1, 1, 0},  // +X
@@ -374,10 +379,15 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
           mesh.sections.push_back({toWorld(0.5f * (bx + ex), 0.5f * (by + ey), 0.5f * (bz + ez)), qStart, qCount,
                                    lStart, lCount});
         }
-        if (hitLimit) goto outline;
+        if (hitLimit) {
+          mesh.truncated = true;
+          goto outline;
+        }
       }
 
 outline:
+  lastQuads = mesh.quads.size();
+  if (buildOutlines) lastLines = mesh.blockLines.size();
   const auto size = viewSize(s, view);
   const float x0 = origin[0], y0 = origin[1], z0 = origin[2];
   const float x1 = x0 + size[0], y1 = y0 + size[1], z1 = z0 + size[2];

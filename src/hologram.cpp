@@ -38,12 +38,11 @@ namespace {
 
 using namespace game;
 
-constexpr size_t kMaxQuads = 200000;
 constexpr size_t kQuadBatch = 4096;        // 16384 vertices/batch (well under 65535 16-bit index limit; 8x fewer draw calls)
 constexpr size_t kLineBatch = 8192;        // 16384 vertices/batch
-constexpr size_t kMaxDrawQuads = 32768;    // nearest-first per-frame face cap (<= 8 batches even on 200k-quad builds)
+constexpr size_t kMaxDrawQuads = 32768;    // nearest-first per-frame face cap (<= 8 batches even on the biggest builds)
 constexpr size_t kMaxDrawLines = 24576;    // nearest-first per-frame block-outline cap (<= 3 batches)
-constexpr float kQuadDrawRadius = 96.0f;   // blocks around camera for box faces
+constexpr float kQuadDrawRadius = 192.0f;  // blocks around camera for box faces
 constexpr float kLineDrawRadius = 48.0f;   // blocks around camera for per-block outlines
 constexpr int64_t kMaxDrawUs = 4000;       // hard per-frame Tessellator submission budget (us)
 
@@ -144,8 +143,13 @@ void rebuildLocked() {
   const bool needOutlines = gOutlines.load(std::memory_order_relaxed);
   gMarkMesh = marked.empty() ? nullptr : std::make_shared<const verify::Markers>(verify::buildMarkers(marked, kMaxMarkers));
   gMesh = gStructure ? std::make_shared<const HologramMesh>(
-                           buildMesh(*gStructure, gOrigin, gView, kMaxQuads, hiddenPtr, resolver ? &*resolver : nullptr, needOutlines))
+                           buildMesh(*gStructure, gOrigin, gView, kMaxMeshQuads, hiddenPtr, resolver ? &*resolver : nullptr, needOutlines))
                      : nullptr;
+  static const Structure *warned = nullptr;
+  if (gMesh && gMesh->truncated && gLog && warned != gStructure.get()) {
+    warned = gStructure.get();
+    logMessage(*gLog, 'W', "Hologram: structure too big, only the first {} faces are shown", gMesh->quads.size());
+  }
 }
 
 void submit(void *screenContext, void *tess, void *material) {

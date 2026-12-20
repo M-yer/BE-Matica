@@ -78,7 +78,8 @@ MeshDtorFn gMeshDtor = nullptr;
 TessClearFn gTessClear = nullptr;
 
 constexpr int kSection = 16;
-constexpr float kCachedRadius = 96.0f;     // section centres farther than this are not drawn
+constexpr float kCachedRadius = 192.0f;    // section centres farther than this are not drawn
+constexpr size_t kMaxCachedBlocks = 200000;  // blocks kept as game meshes (24 vertices each); the farthest ones stay boxes
 constexpr size_t kBuildsPerFrame = 2;      // sections tessellated per frame (the rest wait for the next frames)
 constexpr auto kBuildBudget = std::chrono::microseconds(4000);
 using Clock = std::chrono::steady_clock;
@@ -364,19 +365,34 @@ bool drawCached(void *screenContext, void *tess, char *blockTess, void *material
 
   // Build the nearest stale sections first, a few per frame.
   if (!gTessBusy(tess)) {
-    std::vector<std::pair<float, Section *>> stale;
+    std::vector<std::pair<float, Section *>> order;
     for (auto &[k, sec] : gSections) {
-      if (sec.built && sec.hash == sec.wantHash && (!sec.retry || now < sec.retryAt)) continue;
       const float dx = sec.origin[0] + 8 - cam.x, dy = sec.origin[1] + 8 - cam.y, dz = sec.origin[2] + 8 - cam.z;
-      stale.emplace_back(dx * dx + dy * dy + dz * dz, &sec);
+      order.emplace_back(dx * dx + dy * dy + dz * dz, &sec);
     }
-    const size_t n = std::min(kBuildsPerFrame, stale.size());
-    std::partial_sort(stale.begin(), stale.begin() + n, stale.end(), [](auto &a, auto &b) { return a.first < b.first; });
+    std::sort(order.begin(), order.end(), [](auto &a, auto &b) { return a.first < b.first; });
+    std::vector<Section *> stale;
+    size_t blocks = 0;
+    for (auto &[d2, sec] : order) {
+      blocks += sec->cells.size();
+      if (blocks > kMaxCachedBlocks) {
+        // The margin keeps sections at the limit from being freed and rebuilt on every step.
+        if (blocks > kMaxCachedBlocks + kMaxCachedBlocks / 4 && !sec->parts.empty()) {
+          freeMesh(*sec);
+          sec->emitted.clear();
+          sec->nextCell = 0;
+          sec->built = false;
+        }
+        continue;
+      }
+      if (sec->built && sec->hash == sec->wantHash && (!sec->retry || now < sec->retryAt)) continue;
+      if (stale.size() < kBuildsPerFrame) stale.push_back(sec);
+    }
     float *offset = reinterpret_cast<float *>(static_cast<char *>(tess) + off::Tessellator_postTransformOffset);
     float savedOffset[3];
     std::memcpy(savedOffset, offset, sizeof(savedOffset));
-    for (size_t i = 0; i < n && Clock::now() < deadline; ++i)
-      buildSection(*stale[i].second, tess, blockTess, s, view, deadline);
+    for (size_t i = 0; i < stale.size() && Clock::now() < deadline; ++i)
+      buildSection(*stale[i], tess, blockTess, s, view, deadline);
     std::memcpy(offset, savedOffset, sizeof(savedOffset));
   }
 
