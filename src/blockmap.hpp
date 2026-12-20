@@ -22,6 +22,9 @@ public:
   // to the closest known state of the same block, so files from older Java versions still convert.
   bool toBedrock(const std::string &javaName, const Props &props, BlockState &out) const;
 
+  // True when the block has a Java entry with a property called `key`.
+  bool hasJavaProp(const std::string &javaName, const std::string &key) const;
+
   int32_t version() const { return version_; }
 
   // One state per Bedrock block in the table (the first one listed for it), sorted by name. Read once, then kept.

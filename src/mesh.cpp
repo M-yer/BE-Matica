@@ -22,7 +22,31 @@ struct Shape {
   bool cube = true, dust = false;
 
   bool flat() const { return lo.y == hi.y; }
+  bool full() const { return lo.x == 0 && lo.y == 0 && lo.z == 0 && hi.x == 16 && hi.y == 16 && hi.z == 16; }
 };
+
+// How a block hides the faces around it.
+enum class Cover : uint8_t { None, Opaque, SameOnly };  // SameOnly: full but see-through, like glass next to glass
+
+Cover coverOf(std::string_view name, const Shape &shape) {
+  if (!shape.cube) return Cover::None;
+  if (name.starts_with("minecraft:")) name.remove_prefix(10);
+  const auto has = [&](std::string_view s) { return name.find(s) != name.npos; };
+  if (name.ends_with("_slab") && !has("double")) return Cover::None;
+  for (std::string_view s : {"stairs", "_wall", "fence", "_pane", "_bars", "door", "ladder", "vine", "lichen", "sapling", "_door",
+                             "flower", "tulip", "orchid", "dandelion", "poppy", "allium", "bluet", "daisy", "lily", "fern", "bush",
+                             "short_grass", "tall_grass", "roots", "fungus", "mushroom", "coral_fan", "seagrass", "kelp", "bamboo",
+                             "cactus", "web", "frame", "scaffolding", "campfire", "composter", "conduit", "dripstone", "dripleaf",
+                             "piston_arm", "shulker_box", "amethyst_bud", "amethyst_cluster", "lightning_rod", "decorated_pot",
+                             "stonecutter", "cake", "wheat", "carrots", "potatoes", "beetroot", "cocoa", "_stem", "reeds", "egg"})
+    if (has(s) && !(s == "mushroom" && has("block")) && !(s == "_stem" && (has("crimson") || has("warped") || has("mushroom"))) &&
+        !(s == "flower" && has("_block")) && !(s == "web" && has("_block")))
+      return Cover::None;
+  for (std::string_view s : {"glass", "leaves", "water", "lava", "slime", "honey_block", "beacon", "spawner", "vault", "grate"})
+    if (has(s)) return Cover::SameOnly;
+  if (name == "ice" || name == "frosted_ice") return Cover::SameOnly;
+  return Cover::Opaque;
+}
 
 Shape shapeOf(const BlockState &block) {
   std::string_view name = block.name;
@@ -105,6 +129,17 @@ Shape shapeOf(const BlockState &block) {
     return mounted(1, 16, 16, 2);
   if (name == "daylight_detector" || name == "daylight_detector_inverted")
     return mounted(1, 16, 16, 6);
+  // Only the outline and the tinted fallback use these; the game's own model is drawn over them.
+  if (name.ends_with("_carpet")) return {{0, 0, 0}, {16, 1, 16}, false};
+  if (name == "snow_layer") return {{0, 0, 0}, {16, 2.0f * static_cast<float>(std::clamp<int64_t>(state("height").i, 0, 7) + 1), 16}, false};
+  if (name.ends_with("_bars") || name.ends_with("_pane")) return mounted(1, 2, 2, 16);
+  if (name.ends_with("_fence") || name == "fence") return mounted(1, 4, 4, 16);
+  if (name.ends_with("_wall") && !name.ends_with("_banner_wall")) return mounted(1, 8, 8, 16);
+  if (name == "ladder") return mounted(facing, 16, 16, 3);
+  if (name.ends_with("_slab") && name.find("double") == name.npos) {
+    const bool top = state("vertical_half").s == "top" || state("top_slot_bit").i;
+    return {{0, top ? 8.0f : 0.0f, 0}, {16, top ? 16.0f : 8.0f, 16}, true};
+  }
   if (name.ends_with("_pressure_plate")) return {{1, 0.5f, 1}, {15, 0.5f, 15}, false};
   const bool dust = name == "redstone_wire" || name == "redstone_dust" || name == "redstone";
   if (dust || name == "rail" || name.ends_with("_rail") || name == "trip_wire" || name == "tripwire")
@@ -177,10 +212,12 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   std::vector<uint8_t> solid(s.volume(), 0);
   std::vector<std::array<float, 3>> colors(s.palette.size());
   std::vector<Shape> shapes(s.palette.size());
+  std::vector<Cover> covers(s.palette.size());
   std::vector<uint8_t> paletteEmpty(s.palette.size(), 0);
   for (size_t k = 0; k < s.palette.size(); ++k) {
     paletteEmpty[k] = isEmpty(s.palette[k].name) ? 1 : 0;
     shapes[k] = shapeOf(s.palette[k]);
+    covers[k] = coverOf(s.palette[k].name, shapes[k]);
   }
 
   // Texture of a face by palette entry and world face, looked up once.
@@ -259,7 +296,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
           const auto c = cellOf(x, y, z);
           if (placed->count(packWorld(c[0], c[1], c[2]))) continue;
         }
-        solid[i] = shapes[idx].cube ? 1 : 2;
+        solid[i] = 1;
       }
     }
 
@@ -315,7 +352,12 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
               for (int f = 0; f < (shape.flat() ? 1 : 6); ++f) {
                 const int nx = x + kDir[f][0], ny = y + kDir[f][1], nz = z + kDir[f][2];
                 const bool inside = nx >= 0 && ny >= 0 && nz >= 0 && nx < sx && ny < sy && nz < sz;
-                if (shape.cube && inside && solid[s.index(nx, ny, nz)] == 1) continue;
+                // A face inside the cell (the middle of a slab) is never hidden by the neighbour.
+                const bool atEdge = f == 0 ? shape.hi.y == 16 : f == 1 ? shape.lo.y == 0 : true;
+                if (shape.cube && atEdge && inside && solid[s.index(nx, ny, nz)]) {
+                  const int32_t other = layer0[s.index(nx, ny, nz)];
+                  if (covers[other] == Cover::Opaque || (covers[other] == Cover::SameOnly && other == pal)) continue;
+                }
                 if (mesh.quads.size() >= maxQuads) {
                   hitLimit = true;
                   break;
@@ -360,7 +402,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                 };
                 for (const auto &e : kCanon) {
                   const int gx = x + e[0], gy = y + e[1], gz = z + e[2], ax = e[3];
-                  if (!shape.cube) {
+                  if (!shape.full()) {
                     if (shape.flat() && (ax == 1 || e[1])) continue;
                     mesh.blockLines.push_back({vertex(e[0], e[1], e[2]),
                                                vertex(e[0] + (ax == 0), e[1] + (ax == 1), e[2] + (ax == 2))});

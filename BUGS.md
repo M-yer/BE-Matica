@@ -2,7 +2,7 @@
 
 Triaged on 2026-12-14 against branch `night/discord-bugs` (`HEAD` = `d988af6`, includes `f6cd306` and `a12723d`).
 Merged all three fixer branches on 2026-12-15: Group A (`476f9e1`), Group B (`1a79ea7`, merged at `6bfa249`), Group C (`c20995b`, merged at `4afadc6`), plus cross-group integration fix `e17f711` (`off::BlockSource_vtSetBlock` `0xF8`→`0x100`).
-Summary across the 30 tracked bugs (`BUG-01`..`BUG-29`, incl. `BUG-03a`/`03b`): **1 `open`**, **0 `partial`**, **5 `fixed`** (`BUG-05`, `BUG-06`, `BUG-11` host-verified, `BUG-27`, `BUG-28` by a tester), **24 `fix-untested`** (awaiting device checks P1–P17).
+Summary across the 33 tracked bugs (`BUG-01`..`BUG-32`, incl. `BUG-03a`/`03b`): **1 `open`**, **0 `partial`**, **5 `fixed`** (`BUG-05`, `BUG-06`, `BUG-11` host-verified, `BUG-27`, `BUG-28` by a tester), **27 `fix-untested`** (awaiting device checks P1–P17).
 Sources collected:
 1. `progress.md` and `BRIEF-NIGHT.md` (Discord bug reports + investigation findings).
 2. Public bug reports on `https://projects.1mayer.com` (BE-Matica category: `/reports/1`–`/reports/4`, read-only).
@@ -51,7 +51,10 @@ Status legend:
 | BUG-26 | B | Hitman B3, same device | First cached castle draw took 16,230 µs for 2/312 sections. | fix-untested | `c967552` | Tessellation has a 4 ms cooperative deadline; grouping finishes in one frame so native models never blank out. Dense sections resume from the next cell. See P16. |
 | BUG-27 | B | Hitman, 2026-12-20, v0.2.3, SM-A146B (castle 160x224x192) | Half of a large structure is missing in every style. | fixed | v0.2.4 | The mesh stopped at 200,000 faces in X order. The castle has 316,440, so everything past X=80 of 160 was never built. Cap is now 800,000 (logged when hit), range 96 to 192 blocks, native meshes limited to the nearest 200,000 blocks. See P17. |
 | BUG-28 | B | Hitman, 2026-12-20, v0.2.3 | Textured mode: floating carpets, wrong facing, missing rails/comparators/buttons, flat redstone. | fixed | v0.2.5 | Inventory models replaced by placed-block models (`tessellateInWorld`). Confirmed by Hitman on SM-A146B, 1.26.71.1, with .mcstructure files. |
-| BUG-29 | B | Hitman, 2026-12-20, v0.2.5 | Same build loaded as .litematic: floating buttons, upright rails, missing powered rails and slime, grey water, wrong lever. The .mcstructure is right. | open | | Converter suspected. Needs his RANA_LUZ_FIVE_CHAMBERS.litematic; three other litematic files convert with no unknown blocks. |
+| BUG-29 | B | Hitman, 2026-12-20, v0.2.5 | Same build loaded as .litematic: floating buttons, upright rails, missing powered rails and slime, wrong lever. The .mcstructure is right. | fix-untested | v0.2.6 | His file holds Bedrock names and states in the Java format (data version 0). We read it as Java: 44 of 156 palette entries dropped, most states reset. Now detected and read as Bedrock. |
+| BUG-30 | B | Owner, 2026-12-20, castle | Blocks missing behind iron bars, stairs, slabs, glass; full-size ghost box around bars. | fix-untested | v0.2.6 | Every non-shaped block counted as a solid cube and hid its neighbours. Castle: 15,616 more blocks drawn. Bars, panes, fences, walls, snow, carpets, slabs and ladders get their own outline. |
+| BUG-31 | A | Owner, 2026-12-20, castle | Paste very slow. | fix-untested | v0.2.6 | 512 cells per tick including air; the castle's box has 6,881,280 cells, 97% air (about 11 min). Air no longer uses the block budget. |
+| BUG-32 | B | Hitman, 2026-12-20 | Items inside item frames not shown. | open | | Contents are block-entity data, which the hologram does not read or draw yet. |
 
 ---
 

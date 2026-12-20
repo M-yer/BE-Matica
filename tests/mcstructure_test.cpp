@@ -157,9 +157,9 @@ int main(int argc, char **argv) {
   CHECK(mats.size() == 3);  // stone, oak_stairs, water; air left out
   CHECK(mats.size() == 3 && mats[0].name == "oak_stairs" && mats[0].count == 1);
 
-  // Mesh: stone at (0,0,0) and stairs at (1,0,0) touch, so each loses one face: 5 + 5 visible faces.
+  // Mesh: stone at (0,0,0) and stairs at (1,0,0) touch. Stairs do not cover the stone, the stone covers them: 6 + 5 faces.
   auto mesh = buildMesh(s, {100, 64, -3}, {}, 1000);
-  CHECK(mesh.quads.size() == 10);
+  CHECK(mesh.quads.size() == 11);
   CHECK(mesh.lines.size() == 12);
   CHECK(mesh.quads[0].v[0].x >= 100 && mesh.quads[0].v[0].y >= 64);
 
@@ -169,7 +169,7 @@ int main(int argc, char **argv) {
       View v{.rotation = rot, .mirror = mirror};
       auto m = buildMesh(s, {0, 0, 0}, v, 1000);
       auto size = viewSize(s, v);
-      CHECK(m.quads.size() == 10);
+      CHECK(m.quads.size() == 11);
       for (const auto &q : m.quads)
         for (const auto &p : q.v)
           CHECK(p.x >= 0 && p.x <= size[0] && p.y >= 0 && p.y <= size[1] && p.z >= 0 && p.z <= size[2]);
@@ -180,7 +180,7 @@ int main(int argc, char **argv) {
     auto m = buildMesh(s, {0, 0, 0}, v, 1000);
     bool stairsAtZ1 = false;
     for (const auto &q : m.quads)
-      if (q.r == mesh.quads[5].r && q.g == mesh.quads[5].g && q.v[0].z >= 1) stairsAtZ1 = true;
+      if (q.r == mesh.quads[6].r && q.g == mesh.quads[6].g && q.v[0].z >= 1) stairsAtZ1 = true;
     CHECK(stairsAtZ1);
   }
   // expectedAt is the inverse of the mesh transform: stairs (palette 2) at local (1,0,0).

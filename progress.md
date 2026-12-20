@@ -283,3 +283,8 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 ## 2026-12-20 — v0.2.5 released
 - Hitman (SM-A146B, 1.26.71.1): castle complete, placed-block models right with .mcstructure, no crash reported. Castle 21 FPS (23 before with half of it showing).
 - Open: BUG-29, .litematic version of the same build shows glitches; need that file. Shulkers are a stand-in; chests, signs, beds and the sticky piston arm are still shapes.
+
+## 2026-12-21 — v0.2.6 (branch fix/polish-026, NOT released, not device-tested)
+- BUG-29 Bedrock-palette .litematic, BUG-30 blocks hidden behind see-through ones + outlines, BUG-31 paste skips air. Tests and arm64 build pass.
+- mcstructure_test expected the old wrong face count (10), corrected to 11.
+- Next: check on the tablet with the castle and Hitman's farm, then release. BUG-32 (item frame contents) belongs with the block-entity models work.

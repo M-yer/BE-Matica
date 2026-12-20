@@ -1484,7 +1484,8 @@ struct Paste {
 };
 Paste gPaste;                  // server thread only
 detail::PasteRecheck gPasteRecheck;  // server thread only: post-sync client progress recheck
-constexpr int kPastePerTick = 512;
+constexpr int kPastePerTick = 512;          // blocks
+constexpr int kPasteCellsPerTick = 100000;  // cells looked at: most of a big box is air, which costs next to nothing
 
 void pasteOne(void *source, const Cell &cell) {
   const int32_t idx = expectedAt(*gPaste.h.structure, gPaste.h.origin, gPaste.h.view, cell);
@@ -1558,12 +1559,14 @@ void runPaste(void *serverPlayer) {
   void *source = sourceOf(serverPlayer);
   if (!source) return;
   const int64_t sx = gPaste.size[0], sz = gPaste.size[2];
-  for (int n = 0; n < kPastePerTick && gPaste.next < gPaste.total; ++n, ++gPaste.next) {
+  for (int n = 0, seen = 0; n < kPastePerTick && seen < kPasteCellsPerTick && gPaste.next < gPaste.total; ++seen, ++gPaste.next) {
     // Bottom layer first, so blocks that need support (torches, rails) find it.
     const int64_t i = gPaste.next;
     const Cell c{gPaste.h.origin[0] + static_cast<int>(i % sx), gPaste.h.origin[1] + static_cast<int>(i / (sx * sz)),
                  gPaste.h.origin[2] + static_cast<int>((i / sx) % sz)};
+    if (expectedAt(*gPaste.h.structure, gPaste.h.origin, gPaste.h.view, c) < 0) continue;
     pasteOne(source, c);
+    ++n;
   }
   if (gPaste.next < gPaste.total) return;
   gPaste.active = false;

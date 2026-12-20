@@ -38,6 +38,47 @@ bool isEmpty(const std::string &name) {
          name == "minecraft:structure_void";
 }
 
+// Some Bedrock tools write Bedrock names and states into a .litematic. Such a file has data version 0, or a block whose
+// properties are all Bedrock states of that block and not Java ones.
+bool hasBedrockBlocks(const nbt::Tag &root, const std::vector<Region> &list, const BlockMap &map) {
+  if (const auto *v = root.get("MinecraftDataVersion", nbt::Type::Int); v && v->i == 0) return true;
+  std::map<std::string, const BlockState *> bedrock;
+  for (const BlockState &b : BlockMap::bedrockBlocks()) bedrock.emplace(b.name, &b);
+  for (const auto &r : list)
+    if (const auto *palette = r.tag->get("BlockStatePalette", nbt::Type::List))
+      for (const auto &entry : palette->items) {
+        const auto *name = entry.get("Name", nbt::Type::String);
+        const auto *props = entry.get("Properties", nbt::Type::Compound);
+        if (!name || !props || props->keys.empty()) continue;
+        const auto it = bedrock.find(name->s);
+        if (it != bedrock.end() && std::all_of(props->keys.begin(), props->keys.end(), [&](const std::string &key) {
+              return it->second->states.get(key) && !map.hasJavaProp(name->s, key);
+            }))
+          return true;
+      }
+  return false;
+}
+
+// A Bedrock palette entry: properties are strings here, so give them back the type the block's state has.
+BlockState bedrockEntry(const std::string &name, const nbt::Tag *props, int32_t version) {
+  const auto &known = BlockMap::bedrockBlocks();
+  const auto it = std::find_if(known.begin(), known.end(), [&](const BlockState &b) { return b.name == name; });
+  BlockState out{name, nbt::makeCompound(), version};
+  for (size_t k = 0; props && k < props->keys.size(); ++k) {
+    const std::string &key = props->keys[k], &v = props->items[k].s;
+    const auto *like = it != known.end() ? it->states.get(key) : nullptr;
+    const bool truth = v == "true" || v == "false";
+    const bool number = !v.empty() && v.size() < 10 && std::all_of(v.begin(), v.end(), [](char c) { return c >= '0' && c <= '9'; });
+    if (like ? like->type == nbt::Type::String : !truth && !number) {
+      nbt::put(out.states, key, nbt::makeString(v));
+    } else {
+      const bool byte = like ? like->type == nbt::Type::Byte : truth || key.ends_with("_bit");
+      nbt::put(out.states, key, nbt::makeInt(byte ? nbt::Type::Byte : nbt::Type::Int, truth ? v == "true" : number ? std::stoi(v) : 0));
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 bool loadLitematic(std::span<const uint8_t> data, Structure &out, LitematicInfo &info, std::string &error,
@@ -104,6 +145,7 @@ bool loadLitematic(std::span<const uint8_t> data, Structure &out, LitematicInfo 
           if (const auto *name = entry.get("Name", nbt::Type::String)) javaNames.push_back(name->s);
     const BlockMap map = BlockMap::forBlocks(javaNames);
     if (!map.version()) return fail(error, "block table missing");
+    const bool bedrockFile = hasBedrockBlocks(root, list, map);
     std::map<std::string, int32_t> paletteIndex;  // Bedrock state text -> index in out.palette
     auto addBedrock = [&](const BlockState &bs) {
       std::string key = bs.name;
@@ -137,6 +179,8 @@ bool loadLitematic(std::span<const uint8_t> data, Structure &out, LitematicInfo 
         BlockState bs;
         if (isEmpty(name->s)) {
           toLayer0.push_back(-1);
+        } else if (bedrockFile) {
+          toLayer0.push_back(addBedrock(bedrockEntry(name->s, entry.get("Properties", nbt::Type::Compound), map.version())));
         } else if (map.toBedrock(name->s, props, bs)) {
           toLayer0.push_back(addBedrock(bs));
         } else {

@@ -121,6 +121,15 @@ const std::vector<BlockState> &BlockMap::bedrockBlocks() {
   return blocks;
 }
 
+bool BlockMap::hasJavaProp(const std::string &javaName, const std::string &key) const {
+  const auto it = byName_.find(javaName);
+  if (it == byName_.end()) return false;
+  for (const auto &e : it->second)
+    for (const auto &p : e.javaProps)
+      if (p.first == key) return true;
+  return false;
+}
+
 bool BlockMap::toBedrock(const std::string &javaName, const Props &props, BlockState &out) const {
   auto it = byName_.find(javaName);
   if (it == byName_.end())

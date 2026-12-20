@@ -3,6 +3,7 @@
 #include "library.hpp"
 #include "litematic.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -53,11 +54,35 @@ void testBlockMap() {
   CHECK(!map.toBedrock("minecraft:stone", {}, bs));  // in the table, but not asked for
 }
 
+// Hitman's farm: a .litematic written by a Bedrock tool, with Bedrock names and states in the palette.
+void testBedrockPalette(const std::filesystem::path &dir) {
+  Structure s;
+  LitematicInfo info;
+  std::string error;
+  CHECK(loadLitematic(readFile(dir / "bedrock-palette.litematic"), s, info, error));
+  CHECK(info.unknownBlocks.empty());
+  const auto find = [&](const char *name, const char *key, int64_t value) {
+    for (const auto &b : s.palette)
+      if (b.name == name && (!key || (state(b, key) && state(b, key)->type != nbt::Type::String && state(b, key)->i == value))) return true;
+    return false;
+  };
+  CHECK(find("minecraft:slime", nullptr, 0));
+  CHECK(find("minecraft:golden_rail", "rail_direction", 3));
+  CHECK(find("minecraft:stone_button", "facing_direction", 1));
+  CHECK(find("minecraft:dropper", "facing_direction", 5));
+  CHECK(find("minecraft:powered_repeater", "repeater_delay", 1));
+  CHECK(std::any_of(s.palette.begin(), s.palette.end(), [](const BlockState &b) {
+    const auto *v = state(b, "lever_direction");
+    return b.name == "minecraft:lever" && v && v->s == "west";
+  }));
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
   testBlockMap();
   const std::filesystem::path dir = argc > 1 ? argv[1] : "tests/data/litematic";
+  testBedrockPalette(dir);
 
   for (const char *file : {"demo", "simple", "tower", "mansion", "island"}) {
     Structure s;

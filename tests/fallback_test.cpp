@@ -101,6 +101,20 @@ int main() {
   assert((both.origin == std::array{10, 20, 30}) && both.blocks.size() == 1 && both.parts.size() == 1);
   assert(both.parts[0].x == 11 && both.parts[0].palette == 1 && both.parts[0].quadCount == 1 && both.parts[0].quadStart == 6);
 
+  // Stone walled in by see-through blocks must stay; walled in by stone it is hidden.
+  for (auto [around, shown] : {std::pair{"iron_bars", true}, {"white_stained_glass", true}, {"oak_stairs", true}, {"oak_slab", true},
+                               {"red_carpet", true}, {"dirt", false}}) {
+    Structure box;
+    box.size = {3, 3, 3};
+    box.palette = {block(around), block("stone")};
+    box.layers[0].assign(27, 0);
+    box.layers[0][13] = 1;
+    auto b = buildMesh(box, {}, {}, 1000);
+    assert(std::any_of(b.blocks.begin(), b.blocks.end(), [](auto &c) { return c.palette == 1; }) == shown);
+  }
+  // The outline of iron bars is a post, not a full block.
+  assert(extent(block("iron_bars")).first.x == 7.0f / 16 && extent(block("oak_slab")).second.y == 0.5f);
+
   // A 400k-face build (Hitman's castle has 316k) must keep its far X side; the old 200k cap cut it in half.
   Structure big;
   big.size = {160, 64, 14};
