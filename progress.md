@@ -290,3 +290,7 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - Next: check on the tablet with the castle and Hitman's farm, then release. BUG-32 (item frame contents) belongs with the block-entity models work.
 - Owner's tablet test of the first 0.2.6 build: buttons, rails, slime OK with Hitman's .litematic. Second 0.2.6 build adds BUG-33..37 (comparator, hopper, dropper direction, piston under dust, piston arm). Tests pass, all signatures unique on 1.26.70.3 and 1.26.71.1, not tried on a device.
 - Tablet: comparators end up right every time; world saved and reopened without a crash after they were corrected (3 placements). Third 0.2.6 build (92511d2) also corrects hoppers (air placement ignores the clicked face), droppers, dispensers, barrels; not yet confirmed in the world. Next: hopper before dropper, piston under dust, look-at box over the panel buttons, then merge + release.
+
+## 2026-12-21 — v0.2.6 released
+- Owner confirmed on the tablet (1.26.71.1): .litematic farm, comparators, hoppers before droppers, droppers, piston under dust, name box beside the panel. World saves and reopens. Still unconfirmed: fast castle paste (BUG-31), blocks behind iron bars (BUG-30).
+- Relaunch/test script: DevTools/tablet-test-1217/bemgo.sh [-i mcmod] [-t "x y z facing x y z"].
