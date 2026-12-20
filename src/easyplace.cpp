@@ -1022,6 +1022,13 @@ const TypeStates &typeStates(uintptr_t type, const StateLayout &L) {
 
 const void *defaultBlock(const void *type);
 
+// Blocks with a block entity that are corrected by taking them out and setting them fresh, as paste does, never by swapping
+// the block under its entity. Only right after placing, while they are still empty.
+bool setFresh(std::string_view name) {
+  if (name.starts_with("minecraft:")) name.remove_prefix(10);
+  return name.ends_with("_comparator") || name == "hopper" || name == "dropper" || name == "dispenser" || name == "barrel";
+}
+
 // 1 done (ok or failed, logged), 0 the server does not have the block yet.
 int runOrient(void *serverPlayer, OrientJob &j) {
   void *source = sourceOf(serverPlayer);
@@ -1056,8 +1063,7 @@ int runOrient(void *serverPlayer, OrientJob &j) {
       slot != untag(reinterpret_cast<void *>(gSetBlock)))
     return done("failed", "BlockSource::setBlock is not where expected");
   const BlockChangeContext ctx = gMakeCtx(0);
-  if (j.name.ends_with("_comparator")) {
-    // A comparator has a block entity: take it out and set it fresh, as paste does, never swap the block under its entity.
+  if (setFresh(j.name)) {
     const void *airType = blockTypeOf("minecraft:air");
     void *air = airType ? const_cast<void *>(defaultBlock(airType)) : nullptr;
     const Permutation empty = air ? permutationFor(air, untag(airType), "minecraft:air", {}, {}) : Permutation{};
@@ -1491,7 +1497,13 @@ void queueOrient(const Context &ctx, const Cell &cell, bool upperDone = false) {
   if (bs.states.items.empty()) return;
   OrientJob job{{cell[0], cell[1], cell[2]}, 0, bs.name, {}, {}, {}, 0};
   const bool upper = fillWants(bs, ctx.h.view, job);
-  if (hasBlockEntity(shortName(bs.name))) {
+  if (setFresh(bs.name)) {
+    // Placed in the air a hopper ignores the clicked face, and now and then the placement hook is not asked.
+    if (hasBlockEntity(shortName(bs.name))) {
+      std::erase_if(job.want, [](const OrientJob::Want &w) { return w.key != "facing_direction"; });
+      job.desc = fmt::format("facing_direction={}", job.want.empty() ? 0 : job.want[0].value);
+    }
+  } else if (hasBlockEntity(shortName(bs.name))) {
     if (nativeFace(ctx, cell) < 0) {
       FacingJob facing;
       if (buildFacing(ctx, cell, facing)) return;  // chosen at placement time; the placement hook logs the result
