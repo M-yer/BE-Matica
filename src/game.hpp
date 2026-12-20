@@ -134,6 +134,23 @@ constexpr const char *BlockTessellatorCtor =
 // BlockTessellator::appendTessellatedBlock(Tessellator&, const Block&): one block at the tessellator's offset
 constexpr const char *AppendTessellatedBlock =
     "FF 83 07 D1 E9 23 17 6D FD 7B 18 A9 FC 6F 19 A9 FA 67 1A A9 F8 5F 1B A9 F6 57 1C A9 F4 4F 1D A9 FD 03 06 91 5C D0 3B D5";
+// The four below draw a block the way the world does (shape, facing, redstone connections). Each matches once on
+// 1.26.70.3 and 1.26.71.1; textured.cpp checks the neighbour grid layout before writing to it.
+// LevelRenderer's own BlockTessellator, bound to the player's BlockSource: f(LevelRenderer*)
+constexpr const char *WorldBlockTessellator =
+    "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 F3 03 00 AA 00 EC 41 F9 08 00 40 F9 08 5D 40 F9";
+// Clears the tessellator's 20^3 neighbour grid and moves it to start 2 blocks before `origin`: f(BlockTessellator*, const BlockPos&)
+constexpr const char *BlockTessellatorPrepare =
+    "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 29 28 40 29 0B 04 40 F9 2C 08 40 B9 08 A5 88 52 F3 03 00 AA 15 00 "
+    "08 8B E1 1F 80 52 29 09 00 51";
+// BlockTessellator::tessellateInWorld(Tessellator&, const Block&, const BlockPos&, bool)
+constexpr const char *TessellateInWorld =
+    "FF 83 06 D1 FD 7B 14 A9 FC 6F 15 A9 FA 67 16 A9 F8 5F 17 A9 F6 57 18 A9 F4 4F 19 A9 FD 03 05 91 5A D0 3B D5 F7 03 "
+    "04 2A F4 03 03 AA 48 17 40 F9";
+// Render layer of a Block: f(const Block&)
+constexpr const char *BlockRenderLayer =
+    "FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 F3 03 00 AA ? ? ? ? ? ? ? ? F4 03 00 AA E0 03 13 AA ? ? ? ? ? ? ? ? 68 36 40 "
+    "F9 00 09 45 39 F4 4F 41 A9 FD 7B C2 A8 C0 03 5F D6 E0 03 14 AA F4 4F 41 A9 FD 7B C2 A8 ? ? ? ? FD 7B BD A9";
 // Material group lookup by name, returning a MaterialPtr
 constexpr const char *MaterialGroupGet = "E2 03 01 AA 01 80 00 91 E0 03 08 AA ? ? ? ? FF C3 01 D1 FD 7B 01 A9";
 // mce::Mesh render: (mesh, context, material, start, count, textures, ...)
@@ -175,6 +192,14 @@ constexpr unsigned LevelRendererPlayer_selectionOverlayMat = 0x1030;  // Materia
 constexpr unsigned LevelRendererPlayer_selectionBoxMat = 0x1090;      // MaterialPtr, lines
 constexpr unsigned ScreenContext_colorHolder = 0x30;                // float[4] tint applied to meshes
 constexpr unsigned ScreenContext_tessellator = 0xB0;
+constexpr unsigned Tessellator_colors = 0x70;             // std::vector<uint32_t>, ABGR per vertex
+constexpr unsigned BlockTessellator_region = 0x8;         // BlockSource*
+constexpr unsigned BlockTessellator_renderLayer = 0x78;   // int
+constexpr unsigned BlockTessellator_gridMin = 0x680;      // BlockPos of the neighbour grid's first cell
+constexpr unsigned BlockTessellator_gridRegion = 0x690;   // BlockSource*
+constexpr unsigned BlockTessellator_gridLight = 0x698;    // uint16_t[8000], high byte 0xFF = not looked up yet
+constexpr unsigned BlockTessellator_gridBlocks = 0x4518;  // const Block*[8000], index (x * 20 + y) * 20 + z
+constexpr unsigned BlockTessellator_gridConnect = 0x13F18;  // the same, read by connections (redstone, fences)
 constexpr unsigned Tessellator_useTransform = 0x210;  // bool: Tessellator::vertex multiplies by the matrix below (26.60.4 0xac2aca0)
 constexpr unsigned Tessellator_transform = 0x214;     // mat4, column-major, applied before scale + postTransformOffset
 constexpr unsigned Tessellator_postTransformOffset = 0x1CC;         // Vec3
@@ -296,6 +321,10 @@ struct MaterialPtr {
   ~MaterialPtr() {}
 };
 using BlockTessCtorFn = void *(*)(void *self, void *blockSource);
+using WorldBlockTessellatorFn = char *(*)(const void *levelRenderer);
+using PrepareBlockTessellatorFn = void (*)(void *blockTessellator, const int32_t *origin);
+using TessellateInWorldFn = bool (*)(void *blockTessellator, void *tess, const void *block, const int32_t *pos, bool flag);
+using BlockRenderLayerFn = uint8_t (*)(const void *block);
 using AppendBlockFn = void (*)(void *blockTessellator, void *tess, const void *block);
 // Takes a HashedString (hash first, then the name), like block lookups.
 using MaterialGetFn = MaterialPtr (*)(void *group, const HashedString &name);

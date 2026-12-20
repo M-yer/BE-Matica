@@ -72,6 +72,8 @@ struct HologramMesh {
   // The native item tessellator can omit components or centre them like inventory items.
   // Draw those from the shaped mesh alongside the native full blocks.
   std::vector<BlockCell> blocks;
+  std::vector<BlockCell> parts;   // the non-cube blocks, native only when the world tessellator is available
+  std::array<int, 3> origin{};    // world position the mesh was built at
   std::vector<Line> blockLines;   // edges of those blocks (shared edges once), for the outline style (contiguous per section)
   std::vector<MeshSection> sections;  // 16^3 spatial sections into `quads` and `blockLines`
 };

@@ -273,3 +273,13 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - Cap 800,000 faces, draw range 96 -> 192 blocks, native meshes capped at the nearest 200,000 blocks, warning logged when the cap is hit. Regression test in fallback_test.
 - Full host tests pass, arm64 build clean. Not device-tested: watch FPS and the hitch on block placement (castle mesh rebuild on the laptop 118 -> 122 ms).
 - Known limit: plain box mode still draws only the nearest 32,768 faces per frame, so very big builds stay partial there. Textured mode is not affected.
+
+## 2026-12-20 — v0.2.5 test build: placed-block models (branch `feat/world-tess`, local, NOT released, NOT device-tested)
+- Textured mode used the game's inventory model (`appendTessellatedBlock`), hence floating carpets, one facing, missing rails/comparators. Now it uses `tessellateInWorld` through LevelRenderer's own BlockTessellator. Its 20^3 neighbour grid is filled with the schematic's blocks and full light, so culling and redstone follow the schematic with no world hooks.
+- Grid layout is checked at runtime before writing; mismatch or a missing signature falls back to the v0.2.4 path. Four new signatures match once on 1.26.70.3 and 1.26.71.1.
+- Shulkers use a stand-in (purpur / concrete). Chests, signs, beds, heads are still tinted shapes: they need block-entity rendering.
+- Device check: log line "Textured world models available"; carpets on the floor, droppers facing right, rails/comparators/dust textured and connected, buttons visible, opacity, FPS and crash-free on loading a big castle.
+
+## 2026-12-20 — v0.2.5 released
+- Hitman (SM-A146B, 1.26.71.1): castle complete, placed-block models right with .mcstructure, no crash reported. Castle 21 FPS (23 before with half of it showing).
+- Open: BUG-29, .litematic version of the same build shows glitches; need that file. Shulkers are a stand-in; chests, signs, beds and the sticky piston arm are still shapes.

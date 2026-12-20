@@ -26,6 +26,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Positioning: retained section meshes placed by translating the world matrix (drawCached). If its helpers are not
@@ -54,6 +55,10 @@ RenderMeshTexFn gRenderMeshTex = nullptr;
 AppendBlockFn gAppend = nullptr;
 BlockRegistryFn gRegistry = nullptr;
 BlockLookupFn gLookup = nullptr;
+WorldBlockTessellatorFn gWorldTess = nullptr;  // the four world functions are all set or all null
+PrepareBlockTessellatorFn gPrepare = nullptr;
+TessellateInWorldFn gTessInWorld = nullptr;
+BlockRenderLayerFn gRenderLayer = nullptr;
 struct TextureHolder { unsigned char bytes[0x30]; };
 using TextureWrapFn = TextureHolder (*)(uint64_t resource, bool flag, const void *variant);
 TextureWrapFn gWrap = nullptr;
@@ -224,6 +229,24 @@ void prepareAtlas(std::filesystem::path cacheDir) {
 
 EmptyModels gEmptyModels;  // render thread only
 
+// Palette entries resolved to game blocks for the current structure and view. Render thread only.
+struct PaletteBlocks {
+  std::vector<const void *> block;
+  std::vector<uint8_t> known, drawn;  // drawn: the model has produced vertices at least once
+  bool stale = false;                 // resolved before the state lookups were ready
+
+  void reset(size_t n) { block.assign(n, nullptr), known.assign(n, 0), drawn.assign(n, 0), stale = false; }
+  const void *get(const Structure &s, const View &view, int32_t p) {
+    if (known[p]) return block[p];
+    const bool used = std::exchange(gUsedFallback, false);
+    block[p] = blockFor(s.palette[p], view);
+    stale |= gUsedFallback;
+    gUsedFallback |= used;
+    known[p] = 1;
+    return block[p];
+  }
+} gPalette;
+
 struct Section {
   std::array<int, 3> origin{};
   std::vector<BlockCell> cells;
@@ -255,7 +278,8 @@ void freeMesh(Section &sec) {
 
 // Unbudgeted on purpose: a split regroup blanks every native model and can restart forever while blocks are placed.
 void regroup(const HologramMesh &mesh, const Structure &s, const View &view) {
-  if (gSectionsStructure != &s || mesh.blocks.empty()) {
+  gPalette.reset(s.palette.size());
+  if (gSectionsStructure != &s || (mesh.blocks.empty() && mesh.parts.empty())) {
     for (auto &[k, sec] : gSections) freeMesh(sec);
     gSections.clear();
   }
@@ -266,15 +290,19 @@ void regroup(const HologramMesh &mesh, const Structure &s, const View &view) {
   const uint64_t viewSeed = 0xcbf29ce484222325ULL ^ (static_cast<uint64_t>(view.rotation & 3) * 0x100000001b3ULL) ^
                             (view.mirror ? 0x9e3779b97f4a7c15ULL : 0ULL);
   auto floorDiv = [](int v) { return v >= 0 ? v / kSection : -((-v + kSection - 1) / kSection); };
-  for (const BlockCell &b : mesh.blocks) {
+  auto add = [&](const BlockCell &b) {
     const std::array<int, 3> key{floorDiv(b.x), floorDiv(b.y), floorDiv(b.z)};
     Section &sec = gSections[key];
     sec.origin = {key[0] * kSection, key[1] * kSection, key[2] * kSection};
     sec.cells.push_back(b);
     uint64_t h = (sec.wantHash ? sec.wantHash : viewSeed) ^ 0xcbf29ce484222325ULL;
-    for (int v : {b.x, b.y, b.z, static_cast<int>(b.palette)}) h = (h ^ static_cast<uint32_t>(v)) * 0x100000001b3ULL;
+    // The face count stands for the neighbours: the world path culls against them.
+    for (int v : {b.x, b.y, b.z, static_cast<int>(b.palette), static_cast<int>(b.quadCount)}) h = (h ^ static_cast<uint32_t>(v)) * 0x100000001b3ULL;
     sec.wantHash = h;
-  }
+  };
+  for (const BlockCell &b : mesh.blocks) add(b);
+  if (gWorldTess)
+    for (const BlockCell &b : mesh.parts) add(b);
   for (auto it = gSections.begin(); it != gSections.end();) {
     if (it->second.cells.empty()) {
       freeMesh(it->second);
@@ -285,8 +313,76 @@ void regroup(const HologramMesh &mesh, const Structure &s, const View &view) {
   }
 }
 
-void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s, const View &view,
-                  Clock::time_point deadline) {
+// Stand-in for a block the game only draws as a block entity, or null.
+const void *standIn(const std::string &name) {
+  std::string_view n = name;
+  if (n.starts_with("minecraft:")) n.remove_prefix(10);
+  if (!n.ends_with("shulker_box")) return nullptr;
+  if (n == "shulker_box" || n == "undyed_shulker_box") return blockFor("minecraft:purpur_block");
+  n.remove_suffix(std::string_view("_shulker_box").size());
+  return blockFor("minecraft:" + std::string(n) + "_concrete");
+}
+
+// Points the world tessellator's neighbour grid at a section and fills it with the schematic's blocks, fully lit, so
+// shapes, culling and connections follow the schematic. Cells it does not want are left to the game, which looks them up
+// in the world. False (and off for good) when the grid is not where it should be.
+bool prepareGrid(char *bt, const Section &sec, const HologramMesh &mesh, const Structure &s, const View &view) {
+  constexpr int kGrid = 20, kCells = kGrid * kGrid * kGrid;
+  const int32_t origin[3] = {sec.origin[0], sec.origin[1], sec.origin[2]};
+  gPrepare(bt, origin);
+  auto **blocks = reinterpret_cast<const void **>(bt + off::BlockTessellator_gridBlocks);
+  auto **connect = reinterpret_cast<const void **>(bt + off::BlockTessellator_gridConnect);
+  auto *light = reinterpret_cast<uint16_t *>(bt + off::BlockTessellator_gridLight);
+  int32_t lo[3];
+  std::memcpy(lo, bt + off::BlockTessellator_gridMin, sizeof(lo));
+  const void *unset = blocks[0];
+  const bool ok = lo[0] == origin[0] - 2 && lo[1] == origin[1] - 2 && lo[2] == origin[2] - 2 && unset &&
+                  std::all_of(blocks, blocks + kCells, [&](const void *p) { return p == unset; }) &&
+                  std::all_of(connect, connect + kCells, [&](const void *p) { return p == unset; }) &&
+                  std::all_of(light, light + kCells, [](uint16_t v) { return v == 0xFFFF; }) &&
+                  std::memcmp(bt + off::BlockTessellator_region, bt + off::BlockTessellator_gridRegion, sizeof(void *)) == 0;
+  if (!ok) {
+    gWorldTess = nullptr;
+    gSectionsStructure = nullptr;  // regroup without the non-cube blocks
+    androidInfo("BE-Matica: Textured world models off: unexpected neighbour grid layout");
+    return false;
+  }
+  std::fill_n(light, kCells, uint16_t{0x000F});  // what the game itself uses outside the grid
+  for (int x = 0, i = 0; x < kGrid; ++x)
+    for (int y = 0; y < kGrid; ++y)
+      for (int z = 0; z < kGrid; ++z, ++i) {
+        const int32_t p = expectedAt(s, mesh.origin, view, {lo[0] + x, lo[1] + y, lo[2] + z});
+        if (p < 0) continue;
+        if (const void *block = gPalette.get(s, view, p)) blocks[i] = connect[i] = block;
+      }
+  return true;
+}
+
+// Draws one block at its world position through the world tessellator. True when the model is complete, even if every
+// face was hidden by a neighbour. `grew`: it added vertices.
+bool appendWorld(char *bt, void *tess, const void *block, const Section &sec, const BlockCell &b, bool &grew) {
+  auto *offset = reinterpret_cast<float *>(static_cast<char *>(tess) + off::Tessellator_postTransformOffset);
+  auto colors = [&](uint32_t *&begin) {
+    uint32_t *end = nullptr;
+    std::memcpy(&begin, static_cast<char *>(tess) + off::Tessellator_colors, 8);
+    std::memcpy(&end, static_cast<char *>(tess) + off::Tessellator_colors + 8, 8);
+    return begin && end > begin ? static_cast<size_t>(end - begin) : 0;
+  };
+  for (int k = 0; k < 3; ++k) offset[k] = static_cast<float>(-sec.origin[k]);
+  const int32_t pos[3] = {b.x, b.y, b.z};
+  const int32_t layer = gRenderLayer(block);
+  std::memcpy(bt + off::BlockTessellator_renderLayer, &layer, sizeof(layer));
+  uint32_t *c = nullptr;
+  const size_t before = colors(c);
+  gTessInWorld(bt, tess, block, pos, true);
+  const size_t after = colors(c);
+  for (size_t i = before; i < after; ++i) c[i] |= 0xFF000000u;  // the world packs tint data in alpha, our material reads opacity
+  if (after > before) grew = true, gPalette.drawn[b.palette] = 1;
+  return gPalette.drawn[b.palette] != 0;
+}
+
+void buildSection(Section &sec, void *tess, char *blockTess, char *worldTess, const HologramMesh &mesh, const Structure &s,
+                  const View &view, Clock::time_point deadline) {
   if (sec.hash != sec.wantHash || sec.built) {
     if (sec.hash != sec.wantHash) sec.retries = 0;
     freeMesh(sec);
@@ -295,14 +391,26 @@ void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s,
     sec.retry = sec.built = false;
     sec.hash = sec.wantHash;
   }
-  const size_t previous = sec.emitted.size();
+  bool grew = false;
   gUsedFallback = false;
+  if (worldTess) {
+    if (gPalette.stale) gPalette.reset(s.palette.size());
+    if (!prepareGrid(worldTess, sec, mesh, s, view)) return;
+    gUsedFallback = gPalette.stale;
+  }
   gBegin(tess, nullptr, QuadList, static_cast<int>((sec.cells.size() - sec.nextCell) * 24), 0);
   float *offset = reinterpret_cast<float *>(static_cast<char *>(tess) + off::Tessellator_postTransformOffset);
-  while (sec.nextCell < sec.cells.size() && Clock::now() < deadline) {
+  // Preparing the grid can use up the budget on a slow phone: always get some blocks done.
+  for (int done = 0; sec.nextCell < sec.cells.size() && (done < 64 || Clock::now() < deadline); ++done) {
     const uint32_t index = sec.nextCell++;
     const auto &b = sec.cells[index];
     if (b.palette < 0 || static_cast<size_t>(b.palette) >= s.palette.size()) continue;
+    if (worldTess) {
+      const void *block = standIn(s.palette[b.palette].name);
+      if (!block) block = gPalette.get(s, view, b.palette);
+      if (block && appendWorld(worldTess, tess, block, sec, b, grew)) sec.emitted.push_back(index);
+      continue;
+    }
     if (gEmptyModels.ids.contains(b.palette)) continue;
     const void *block = blockFor(s.palette[b.palette], view);
     if (!block) continue;
@@ -317,16 +425,21 @@ void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s,
     const size_t after = pb && pe > pb ? static_cast<size_t>(pe - pb) / 12 : 0;
     if (!gEmptyModels.emitted(b.palette, before, after)) continue;
     sec.emitted.push_back(index);
+    grew = true;
     float *pos = reinterpret_cast<float *>(pb);
     // appendTessellatedBlock centres the model with setOffset(-0.5); corner it again, then place it in the section.
     const float tx = b.x - sec.origin[0] + 0.5f, ty = b.y - sec.origin[1] + 0.5f, tz = b.z - sec.origin[2] + 0.5f;
     for (size_t i = before; i < after; ++i) pos[i * 3] += tx, pos[i * 3 + 1] += ty, pos[i * 3 + 2] += tz;
   }
-  if (sec.emitted.size() > previous) {
+  if (grew) {
     static constexpr char kName[] = "BE-Matica";
     sec.parts.push_back(new MeshBuf(gTessEnd(tess, 0, kName, static_cast<int>(sizeof(kName) - 1), 1)));
   }
   gTessClear(tess);
+  if (worldTess) {  // leave no schematic blocks behind for the game's own draws
+    const int32_t origin[3] = {sec.origin[0], sec.origin[1], sec.origin[2]};
+    gPrepare(worldTess, origin);
+  }
   sec.built = sec.nextCell == sec.cells.size();
   sec.retry |= gUsedFallback;  // stale: rebuilt once the states can be looked up
   if (sec.built && sec.retry) sec.retryAt = Clock::now() + std::chrono::seconds(1 << std::min(sec.retries++, 5));
@@ -350,7 +463,7 @@ float *worldMatrix(void *screenContext) {
 }
 
 // False when the cached path cannot run this frame (caller uses the near-camera path).
-bool drawCached(void *screenContext, void *tess, char *blockTess, void *material, const void *slot0, void *extra,
+bool drawCached(void *screenContext, void *tess, const char *levelRenderer, char *blockTess, void *material, const void *slot0, void *extra,
                 const HologramMesh &mesh, const Structure &s, const View &view, const Vec3f &cam,
                 size_t &drawnSections, NativeCoverage &coverage) {
   drawnSections = 0;
@@ -360,11 +473,12 @@ bool drawCached(void *screenContext, void *tess, char *blockTess, void *material
   if (mesh.generation != gSectionsGeneration || &s != gSectionsStructure ||
       view.rotation != gSectionsRotation || view.mirror != gSectionsMirror)
     regroup(mesh, s, view);
-  if (mesh.blocks.empty()) return true;
+  if (gSections.empty()) return true;
   const auto now = Clock::now(), deadline = now + kBuildBudget;
 
   // Build the nearest stale sections first, a few per frame.
-  if (!gTessBusy(tess)) {
+  char *worldTess = gWorldTess ? gWorldTess(levelRenderer) : nullptr;
+  if (!gTessBusy(tess) && (worldTess || !gWorldTess)) {  // no player region yet: wait, the sections hold non-cubes
     std::vector<std::pair<float, Section *>> order;
     for (auto &[k, sec] : gSections) {
       const float dx = sec.origin[0] + 8 - cam.x, dy = sec.origin[1] + 8 - cam.y, dz = sec.origin[2] + 8 - cam.z;
@@ -391,15 +505,18 @@ bool drawCached(void *screenContext, void *tess, char *blockTess, void *material
     float *offset = reinterpret_cast<float *>(static_cast<char *>(tess) + off::Tessellator_postTransformOffset);
     float savedOffset[3];
     std::memcpy(savedOffset, offset, sizeof(savedOffset));
-    for (size_t i = 0; i < stale.size() && Clock::now() < deadline; ++i)
-      buildSection(*stale[i], tess, blockTess, s, view, deadline);
+    int32_t savedLayer = 0;
+    if (worldTess) std::memcpy(&savedLayer, worldTess + off::BlockTessellator_renderLayer, sizeof(savedLayer));
+    for (size_t i = 0; i < stale.size() && Clock::now() < deadline && (gWorldTess || !worldTess); ++i)
+      buildSection(*stale[i], tess, blockTess, worldTess, mesh, s, view, deadline);
+    if (worldTess) std::memcpy(worldTess + off::BlockTessellator_renderLayer, &savedLayer, sizeof(savedLayer));
     std::memcpy(offset, savedOffset, sizeof(savedOffset));
   }
 
   float saved[16];
   std::memcpy(saved, matrix, sizeof(saved));
   for (auto &[k, sec] : gSections) {
-    if (sec.parts.empty() || sec.hash != sec.wantHash) continue;
+    if (sec.emitted.empty() || sec.hash != sec.wantHash) continue;
     const float dx = sec.origin[0] - cam.x, dy = sec.origin[1] - cam.y, dz = sec.origin[2] - cam.z;
     const float cx = dx + 8, cy = dy + 8, cz = dz + 8;
     if (cx * cx + cy * cy + cz * cz > kCachedRadius * kCachedRadius) continue;
@@ -472,6 +589,7 @@ void install(pl::log::Logger &log) {
   constexpr const char *kMeshDtorTail =
       "60 26 41 F9 60 00 00 B4 60 2A 01 F9 ? ? ? ? 74 E6 40 F9";
   void *sigTessEnd = nullptr, *sigMeshDtor = nullptr;
+  WorldBlockTessellatorFn worldTess = nullptr;
   const Want wants[] = {
       {"TessellatorBegin", sig::TessellatorBegin, reinterpret_cast<void **>(&gBegin), kTessBeginTail, 16},
       {"RenderMeshImmediately", sig::RenderMeshImmediately, reinterpret_cast<void **>(&gRenderMesh)},
@@ -481,6 +599,10 @@ void install(pl::log::Logger &log) {
       {"BlockLookupByName", sig::BlockLookupByName, reinterpret_cast<void **>(&gLookup), kBlockLookupTail, 16},
       {"TessellatorEnd", sig::TessellatorEnd, &sigTessEnd, nullptr, 16, true},
       {"MeshDtor", sig::MeshDtor, &sigMeshDtor, kMeshDtorTail, 20, true},
+      {"WorldBlockTessellator", sig::WorldBlockTessellator, reinterpret_cast<void **>(&worldTess), nullptr, 16, true},
+      {"BlockTessellatorPrepare", sig::BlockTessellatorPrepare, reinterpret_cast<void **>(&gPrepare), nullptr, 16, true},
+      {"TessellateInWorld", sig::TessellateInWorld, reinterpret_cast<void **>(&gTessInWorld), nullptr, 16, true},
+      {"BlockRenderLayer", sig::BlockRenderLayer, reinterpret_cast<void **>(&gRenderLayer), nullptr, 16, true},
   };
   std::vector<SigTarget> targets;
   targets.reserve(std::size(wants));
@@ -534,6 +656,9 @@ void install(pl::log::Logger &log) {
     if (!all) gTessBusy = nullptr, gTessEnd = nullptr, gMeshRender = nullptr, gMeshDtor = nullptr, gTessClear = nullptr;
     logMessage(log, 'I', "BE-Matica: Textured cached meshes {}", all ? "available" : "unavailable (drawing near the camera only)");
   }
+  // Only the cached path uses it. Set last and from here only: the render thread starts after gReady.
+  gWorldTess = gTessEnd && worldTess && gPrepare && gTessInWorld && gRenderLayer ? worldTess : nullptr;
+  logMessage(log, 'I', "BE-Matica: Textured world models {}", gWorldTess ? "available" : "unavailable (inventory models, shapes for the rest)");
   gReady = true;
   logMessage(log, 'I', "BE-Matica: Textured ready (all signatures resolved)");
 }
@@ -591,7 +716,7 @@ bool draw(void *screenContext, void *tess, const char *levelRenderer, const char
 
   const auto t0 = std::chrono::steady_clock::now();
   size_t sections = 0;
-  const bool cached = drawCached(screenContext, tess, blockTess, material, slot0, extra, mesh, s, view, cam, sections, coverage);
+  const bool cached = drawCached(screenContext, tess, levelRenderer, blockTess, material, slot0, extra, mesh, s, view, cam, sections, coverage);
   static int lastCached = -1;
   if (static_cast<int>(cached) != lastCached) {
     lastCached = cached;

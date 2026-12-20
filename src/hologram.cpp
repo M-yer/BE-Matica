@@ -1114,7 +1114,7 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
   // (RenderDragon) this hook has no GL context, so the atlas path never draws there.
   static NativeCoverage coverage;  // render thread, reused across frames
   bool drewNative = false;
-  if (!drewAtlas && textured::enabled() && !mesh->blocks.empty()) {
+  if (!drewAtlas && textured::enabled() && !(mesh->blocks.empty() && mesh->parts.empty())) {
     std::shared_ptr<const Structure> structure;
     View view;
     {
