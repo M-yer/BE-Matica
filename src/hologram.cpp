@@ -397,7 +397,7 @@ bool clearType(uintptr_t type) {
 // Blocks the structure wants in the shown layers. No world reads.
 size_t countWanted(const Structure &s, const View &view) {
   std::vector<char> block(s.palette.size());
-  for (size_t k = 0; k < block.size(); ++k) block[k] = s.palette[k].name != "minecraft:air" && s.palette[k].name != "minecraft:structure_void";
+  for (size_t k = 0; k < block.size(); ++k) block[k] = s.palette[k].name != "minecraft:air" && s.palette[k].name != "minecraft:structure_void" && !isPistonArm(s.palette[k].name);
   size_t n = 0;
   for (int x = 0; x < s.size[0]; ++x)
     for (int y = 0; y < s.size[1]; ++y) {
