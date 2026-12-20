@@ -92,6 +92,15 @@ int main() {
   empty.begin(m.generation + 1);
   assert(empty.ids.empty());
 
+  // Non-cubes are listed apart from the cubes, with their faces, for the world tessellator.
+  Structure mixed;
+  mixed.size = {2, 1, 1};
+  mixed.palette = {block("stone"), block("golden_rail")};
+  mixed.layers[0] = {0, 1};
+  auto both = buildMesh(mixed, {10, 20, 30}, {}, 100);
+  assert((both.origin == std::array{10, 20, 30}) && both.blocks.size() == 1 && both.parts.size() == 1);
+  assert(both.parts[0].x == 11 && both.parts[0].palette == 1 && both.parts[0].quadCount == 1 && both.parts[0].quadStart == 6);
+
   // A 400k-face build (Hitman's castle has 316k) must keep its far X side; the old 200k cap cut it in half.
   Structure big;
   big.size = {160, 64, 14};

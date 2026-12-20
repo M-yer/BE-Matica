@@ -157,6 +157,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   mesh.generation = ++generations;
   mesh.textured = textures != nullptr;
   mesh.hasOutlines = buildOutlines;
+  mesh.origin = origin;
   // Rebuilds while building a schematic are nearly the same size: skip the vector regrowth.
   static std::atomic<size_t> lastQuads{0}, lastLines{0};
   mesh.quads.reserve(lastQuads);
@@ -369,8 +370,8 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
                   }
                 }
               }
-              if (exposed && shape.cube) mesh.blocks.push_back({cell[0], cell[1], cell[2], pal, first,
-                                                          static_cast<uint32_t>(mesh.quads.size()) - first});
+              if (exposed) (shape.cube ? mesh.blocks : mesh.parts)
+                  .push_back({cell[0], cell[1], cell[2], pal, first, static_cast<uint32_t>(mesh.quads.size()) - first});
               if (hitLimit) break;
             }
         const uint32_t qCount = static_cast<uint32_t>(mesh.quads.size()) - qStart;
