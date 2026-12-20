@@ -48,7 +48,7 @@ Status legend:
 | BUG-23 | B | Hitman, 2026-12-17 H3 (Samsung A14) | Brewing stands and block actors disappear in textured mode. | fix-untested | `64277cd` | Added approximate shapes for brewing stands and other non-cubes. Both native paths cache empty models by palette ID for the current mesh and leave their exposed faces available for tinted fill. See P13. |
 | BUG-24 | B | Hitman, 2026-12-17 H4 (castle) | Parts of large textured builds show only outlines while sections build or leave native range. | fix-untested | `64277cd` | Only submitted models suppress box faces. Nearest-first selection counts remaining faces within the normal box radius and keeps the 32,768-face and 4 ms submission budgets. See P14. |
 | BUG-25 | B | Hitman B1/B2, SM-A146B, MC 1.26.71.1 | Pink rails and comparators, yellow-green controls and solid red dust on the cached native path. | fix-untested | `c967552` | Average visible atlas texels per palette entry, prefer top then sides. Plain dust uses 35% of fill alpha. See P15. |
-| BUG-26 | B | Hitman B3, same device | First cached castle draw took 16,230 µs for 2/312 sections. | fix-untested | `c967552` | Grouping and tessellation share a 4 ms cooperative deadline. Dense sections resume from the next cell. See P16. |
+| BUG-26 | B | Hitman B3, same device | First cached castle draw took 16,230 µs for 2/312 sections. | fix-untested | `c967552` | Tessellation has a 4 ms cooperative deadline; grouping finishes in one frame so native models never blank out. Dense sections resume from the next cell. See P16. |
 
 ---
 

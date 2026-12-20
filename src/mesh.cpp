@@ -70,7 +70,7 @@ Shape shapeOf(const BlockState &block) {
     return mounted(1, width, width, 6);
   }
   if (name == "anvil" || name.ends_with("_anvil"))
-    return (state("direction").i & 1) ? mounted(1, 16, 10, 16) : mounted(1, 10, 16, 16);
+    return (state("direction").i & 1) || compass(state("minecraft:cardinal_direction").s) >= 4 ? mounted(1, 16, 10, 16) : mounted(1, 10, 16, 16);
   if (name == "bell") return mounted(state("attachment").s == "hanging" ? 0 : 1, 10, 10, 13);
   if (name == "grindstone") return mounted(1, 10, 12, 16);
   if (name == "lectern") return mounted(1, 14, 14, 15);
@@ -86,7 +86,7 @@ Shape shapeOf(const BlockState &block) {
   if (name == "chest" || name == "ender_chest" || name == "trapped_chest") return mounted(1, 14, 14, 14);
   if (name.ends_with("_button")) {
     const auto &f = state("facing_direction");
-    return mounted(f.type == nbt::Type::String ? compass(f.s) : int(f.i), 6, 4, state("button_pressed_bit").i ? 1 : 2);
+    return mounted(f.type == nbt::Type::String ? compass(f.s) : f.type == nbt::Type::End ? 1 : int(f.i), 6, 4, state("button_pressed_bit").i ? 1 : 2);
   }
   if (name == "lever") {
     const auto &dir = state("lever_direction").s;

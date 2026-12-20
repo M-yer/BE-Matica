@@ -33,6 +33,28 @@ int main() {
     if (s.palette[0].name == "minecraft:brewing_stand") assert(lo.y == 0 && hi.y == 14.0f / 16);
   }
 
+  auto extent = [](BlockState b) {
+    Structure s;
+    s.size = {1, 1, 1};
+    s.palette = {std::move(b)};
+    s.layers[0] = {0};
+    Vec3f lo{2, 2, 2}, hi{};
+    for (auto &q : buildMesh(s, {}, {}, 12).quads)
+      for (auto v : q.v) {
+        lo = {std::min(lo.x, v.x), std::min(lo.y, v.y), std::min(lo.z, v.z)};
+        hi = {std::max(hi.x, v.x), std::max(hi.y, v.y), std::max(hi.z, v.z)};
+      }
+    return std::pair{lo, hi};
+  };
+  for (auto [dir, alongX] : {std::pair{"north", false}, {"south", false}, {"east", true}, {"west", true}}) {
+    auto anvil = block("anvil");
+    anvil.states.keys.push_back("minecraft:cardinal_direction");
+    anvil.states.items.push_back(nbt::makeString(dir));
+    auto [lo, hi] = extent(anvil);
+    assert((hi.x - lo.x == 1) == alongX && (hi.z - lo.z == 1) == !alongX);
+  }
+  assert(extent(block("stone_button")).first.y == 0);  // no facing stored: sits on the floor
+
   // A single local section crosses x=0. Only its first cell has a native model this frame.
   Structure s;
   s.size = {101, 1, 1};

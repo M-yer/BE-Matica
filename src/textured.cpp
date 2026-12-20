@@ -135,8 +135,9 @@ const void *blockFor(const BlockState &bs, const View &view) {
   if (auto it = cache.find(key); it != cache.end()) return it->second;
   const void *block = easyplace::blockWithStates(bs, view);
   if (!block) {  // Easy Place's lookups not installed (yet): default state, not cached
-    gUsedFallback = true;
-    return blockFor(bs.name);
+    const void *fallback = blockFor(bs.name);
+    if (fallback) gUsedFallback = true;  // unknown block: no later lookup can help, so don't ask for a rebuild
+    return fallback;
   }
   cache.emplace(std::move(key), block);
   return block;
@@ -228,6 +229,8 @@ struct Section {
   // Store cell indices because exposed face ranges may change on regroup even when the model is reusable.
   std::vector<uint32_t> emitted;
   bool retry = false;
+  int retries = 0;
+  Clock::time_point retryAt{};
   uint64_t hash = 0;       // contents the mesh was built from
   uint64_t wantHash = 0;   // contents now
   // A deadline can split a dense section. Never leave the game's tessellator open between frames.
@@ -249,9 +252,8 @@ void freeMesh(Section &sec) {
   sec.parts.clear();
 }
 
-size_t gNextBlock = 0;
-void beginRegroup(const HologramMesh &mesh, const Structure &s, const View &view) {
-  gNextBlock = 0;
+// Unbudgeted on purpose: a split regroup blanks every native model and can restart forever while blocks are placed.
+void regroup(const HologramMesh &mesh, const Structure &s, const View &view) {
   if (gSectionsStructure != &s || mesh.blocks.empty()) {
     for (auto &[k, sec] : gSections) freeMesh(sec);
     gSections.clear();
@@ -260,16 +262,10 @@ void beginRegroup(const HologramMesh &mesh, const Structure &s, const View &view
   gSectionsStructure = &s;
   gSectionsRotation = view.rotation, gSectionsMirror = view.mirror;
   for (auto &[k, sec] : gSections) sec.cells.clear(), sec.wantHash = 0;
-}
-
-// Do not use old emitted indices until every section's cell order and hash are known.
-bool finishRegroup(const HologramMesh &mesh, const View &view, Clock::time_point deadline) {
   const uint64_t viewSeed = 0xcbf29ce484222325ULL ^ (static_cast<uint64_t>(view.rotation & 3) * 0x100000001b3ULL) ^
                             (view.mirror ? 0x9e3779b97f4a7c15ULL : 0ULL);
   auto floorDiv = [](int v) { return v >= 0 ? v / kSection : -((-v + kSection - 1) / kSection); };
-  for (; gNextBlock < mesh.blocks.size(); ++gNextBlock) {
-    if (gNextBlock % 64 == 0 && Clock::now() >= deadline) return false;
-    const BlockCell &b = mesh.blocks[gNextBlock];
+  for (const BlockCell &b : mesh.blocks) {
     const std::array<int, 3> key{floorDiv(b.x), floorDiv(b.y), floorDiv(b.z)};
     Section &sec = gSections[key];
     sec.origin = {key[0] * kSection, key[1] * kSection, key[2] * kSection};
@@ -286,12 +282,12 @@ bool finishRegroup(const HologramMesh &mesh, const View &view, Clock::time_point
       ++it;
     }
   }
-  return true;
 }
 
 void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s, const View &view,
                   Clock::time_point deadline) {
   if (sec.hash != sec.wantHash || sec.built) {
+    if (sec.hash != sec.wantHash) sec.retries = 0;
     freeMesh(sec);
     sec.emitted.clear();
     sec.nextCell = 0;
@@ -332,6 +328,7 @@ void buildSection(Section &sec, void *tess, char *blockTess, const Structure &s,
   gTessClear(tess);
   sec.built = sec.nextCell == sec.cells.size();
   sec.retry |= gUsedFallback;  // stale: rebuilt once the states can be looked up
+  if (sec.built && sec.retry) sec.retryAt = Clock::now() + std::chrono::seconds(1 << std::min(sec.retries++, 5));
 }
 
 // Top of the world matrix stack (column-major mat4), or null.
@@ -355,22 +352,21 @@ float *worldMatrix(void *screenContext) {
 bool drawCached(void *screenContext, void *tess, char *blockTess, void *material, const void *slot0, void *extra,
                 const HologramMesh &mesh, const Structure &s, const View &view, const Vec3f &cam,
                 size_t &drawnSections, NativeCoverage &coverage) {
-  const auto deadline = Clock::now() + kBuildBudget;
   drawnSections = 0;
   if (!gTessEnd || !gRenderMeshTex) return false;
   float *matrix = worldMatrix(screenContext);
   if (!matrix) return false;
   if (mesh.generation != gSectionsGeneration || &s != gSectionsStructure ||
       view.rotation != gSectionsRotation || view.mirror != gSectionsMirror)
-    beginRegroup(mesh, s, view);
+    regroup(mesh, s, view);
   if (mesh.blocks.empty()) return true;
-  if (gNextBlock < mesh.blocks.size() && !finishRegroup(mesh, view, deadline)) return true;
+  const auto now = Clock::now(), deadline = now + kBuildBudget;
 
   // Build the nearest stale sections first, a few per frame.
-  if (Clock::now() < deadline && !gTessBusy(tess)) {
+  if (!gTessBusy(tess)) {
     std::vector<std::pair<float, Section *>> stale;
     for (auto &[k, sec] : gSections) {
-      if (sec.built && !sec.retry && sec.hash == sec.wantHash) continue;
+      if (sec.built && sec.hash == sec.wantHash && (!sec.retry || now < sec.retryAt)) continue;
       const float dx = sec.origin[0] + 8 - cam.x, dy = sec.origin[1] + 8 - cam.y, dz = sec.origin[2] + 8 - cam.z;
       stale.emplace_back(dx * dx + dy * dy + dz * dz, &sec);
     }

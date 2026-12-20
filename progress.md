@@ -262,3 +262,8 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - B4 mounting semantics agreed across Bedrock states and Java BlockMap. Added 576 converted button/lever cases including pressed/powered, rotations and mirrors. No facing change. Device report remains unverified.
 - Full `CXX=clang++ LP_NUM_THREADS=1 BEMATICA_DEPS=../BE-Matica/build/_deps NDK=<SDK>/ndk/28.2.13676358 bash scripts/test.sh` passed without skips, including Mesa GLES. Sample atlas still reports three unreadable cake and hanging moss files. A temporary stub-clock harness checked grouping, 4,096 cells over 111 parts, replacement and cleanup. `cmake --build build -j1` linked Android 28 arm64-v8a Release with zero warnings.
 - Next run PHONE-TEST.md B5 steps 4–6 on device for BUG-22, BUG-25 and BUG-26. No push or merge.
+
+## 2026-12-20 — v0.2.3 release branch
+- Merged fix/hitman-1217. Review found two problems in the new budgeted build, both fixed: split regrouping blanked native models (and could restart forever while placing), and an unknown block made its section rebuild every frame. Unknown blocks no longer retry; other retries back off 1→32 s.
+- Anvils read `minecraft:cardinal_direction`; a button without a stored facing sits on the floor. fallback_test covers both.
+- Not device-tested. Hitman's second-report log and screenshots stay off the public repo (local branch docs/hitman-b-private).
