@@ -279,3 +279,7 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - Grid layout is checked at runtime before writing; mismatch or a missing signature falls back to the v0.2.4 path. Four new signatures match once on 1.26.70.3 and 1.26.71.1.
 - Shulkers use a stand-in (purpur / concrete). Chests, signs, beds, heads are still tinted shapes: they need block-entity rendering.
 - Device check: log line "Textured world models available"; carpets on the floor, droppers facing right, rails/comparators/dust textured and connected, buttons visible, opacity, FPS and crash-free on loading a big castle.
+
+## 2026-12-20 — v0.2.5 released
+- Hitman (SM-A146B, 1.26.71.1): castle complete, placed-block models right with .mcstructure, no crash reported. Castle 21 FPS (23 before with half of it showing).
+- Open: BUG-29, .litematic version of the same build shows glitches; need that file. Shulkers are a stand-in; chests, signs, beds and the sticky piston arm are still shapes.
