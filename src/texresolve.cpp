@@ -242,4 +242,20 @@ bool TextureResolver::resolve(const BlockState &block, Face face, int rotation, 
   return true;
 }
 
+bool TextureResolver::averageColor(const Tile &tile, std::array<float, 3> &rgb) const {
+  if (tile.x + tile.w > atlas_.width || tile.y + tile.h > atlas_.height ||
+      atlas_.rgba.size() < size_t(atlas_.width) * atlas_.height * 4) return false;
+  uint64_t weight = 0, sum[3]{};
+  for (int y = tile.y; y < tile.y + tile.h; ++y) {
+    for (int x = tile.x; x < tile.x + tile.w; ++x) {
+      const auto *pixel = &atlas_.rgba[4 * (size_t(y) * atlas_.width + x)];
+      weight += pixel[3];
+      for (int c = 0; c < 3; ++c) sum[c] += pixel[c] * pixel[3];
+    }
+  }
+  if (!weight) return false;
+  for (int c = 0; c < 3; ++c) rgb[c] = sum[c] / (255.0f * weight);
+  return true;
+}
+
 }  // namespace bematica

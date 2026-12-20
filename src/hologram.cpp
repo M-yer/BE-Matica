@@ -122,7 +122,7 @@ int unpackAxis(uint64_t v) { return static_cast<int>(v & 0x100000 ? static_cast<
 
 void rebuildLocked() {
   // With the textured view on and the atlas ready the mesh also carries the texture coordinates of every face.
-  const auto atlas = textured::atlasWanted() ? textured::atlas() : nullptr;
+  const auto atlas = textured::atlas();
   std::optional<TextureResolver> resolver;
   if (atlas) resolver.emplace(*atlas);
   // Right block, wrong states: hidden like a built one unless orientation markers show it. A wrong block replaces its
@@ -160,12 +160,12 @@ void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, 
     if (from > 0 && deadline != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() >= deadline) break;
     const size_t to = std::min(limit, from + kQuadBatch);
     gBegin(tess, nullptr, QuadList, static_cast<int>((to - from) * 4), 0);
-    float lr = -1.0f, lg = -1.0f, lb = -1.0f;
+    float lr = -1.0f, lg = -1.0f, lb = -1.0f, la = -1.0f;
     for (size_t i = from; i < to; ++i) {
       const Quad &q = quads[i];
-      if (q.r != lr || q.g != lg || q.b != lb) {
-        gColor(tess, q.r, q.g, q.b, alpha);
-        lr = q.r, lg = q.g, lb = q.b;
+      if (q.r != lr || q.g != lg || q.b != lb || q.opacity != la) {
+        gColor(tess, q.r, q.g, q.b, alpha * q.opacity);
+        lr = q.r, lg = q.g, lb = q.b, la = q.opacity;
       }
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
     }
@@ -174,28 +174,29 @@ void drawQuads(void *sc, void *tess, void *mat, const std::vector<Quad> &quads, 
 }
 
 void drawSectionQuads(void *sc, void *tess, void *mat, const HologramMesh &mesh, const std::vector<uint32_t> &secIndices,
-                      const Vec3f &cam, float alpha, std::chrono::steady_clock::time_point deadline, bool partialOnly) {
+                      const Vec3f &cam, float alpha, std::chrono::steady_clock::time_point deadline, const NativeCoverage *native) {
   size_t inBatch = 0, total = 0;
-  float lr = -1.0f, lg = -1.0f, lb = -1.0f;
+  float lr = -1.0f, lg = -1.0f, lb = -1.0f, la = -1.0f;
   auto flush = [&] {
     if (!inBatch) return;
     submit(sc, tess, mat);
     inBatch = 0;
-    lr = lg = lb = -1.0f;
+    lr = lg = lb = la = -1.0f;
   };
   for (uint32_t si : secIndices) {
     const MeshSection &sec = mesh.sections[si];
-    const size_t start = partialOnly ? sec.partialStart : sec.quadStart;
-    const size_t end = start + (partialOnly ? sec.partialCount : sec.quadCount);
-    for (size_t i = start; i < end && total < kMaxDrawQuads; ++i, ++total) {
+    const size_t end = sec.quadStart + sec.quadCount;
+    for (size_t i = sec.quadStart; i < end && total < kMaxDrawQuads; ++i) {
+      if (native && native->covered[i]) continue;
+      ++total;
       if (inBatch == 0) {
-        if (total > 0 && std::chrono::steady_clock::now() >= deadline) return;
+        if (std::chrono::steady_clock::now() >= deadline) return;
         gBegin(tess, nullptr, QuadList, static_cast<int>(kQuadBatch * 4), 0);
       }
-      const Quad &q = mesh.quads[partialOnly ? mesh.partialQuads[i] : i];
-      if (q.r != lr || q.g != lg || q.b != lb) {
-        gColor(tess, q.r, q.g, q.b, alpha);
-        lr = q.r, lg = q.g, lb = q.b;
+      const Quad &q = mesh.quads[i];
+      if (q.r != lr || q.g != lg || q.b != lb || q.opacity != la) {
+        gColor(tess, q.r, q.g, q.b, alpha * q.opacity);
+        lr = q.r, lg = q.g, lb = q.b, la = q.opacity;
       }
       for (const auto &v : q.v) gVertex(tess, v.x - cam.x, v.y - cam.y, v.z - cam.z);
       if (++inBatch == kQuadBatch) flush();
@@ -1036,7 +1037,7 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
       gFullCheck = true;
       rebuildLocked();
     }
-    if (gMesh && !gMesh->textured && textured::atlasWanted()) rebuildLocked();  // the atlas became ready
+    if (gMesh && !gMesh->textured && textured::atlas()) rebuildLocked();  // the atlas became ready
     mesh = gMesh;
     markers = gMarkMesh, vs = gVerify;
     if (gStructure && gOriginListener && (!gOriginReported || gOrigin != gReportedOrigin)) {
@@ -1107,6 +1108,7 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
   }
   // The game's own block models near the camera (BlockTessellator). Also when our GL path cannot draw: on 1.26
   // (RenderDragon) this hook has no GL context, so the atlas path never draws there.
+  static NativeCoverage coverage;  // render thread, reused across frames
   bool drewNative = false;
   if (!drewAtlas && textured::enabled() && !mesh->blocks.empty()) {
     std::shared_ptr<const Structure> structure;
@@ -1117,23 +1119,23 @@ void renderLevelDetour(void *self, void *screenContext, void *frameRenderObject)
     }
     if (tintColor) tintColor[3] = gAlpha.load(std::memory_order_relaxed);  // see-through real blocks
     if (structure)
-      drewNative = textured::draw(screenContext, tess, static_cast<const char *>(self), lrp, mesh->blocks, *structure, view, cam);
+      drewNative = textured::draw(screenContext, tess, static_cast<const char *>(self), lrp, *mesh, *structure, view, cam, coverage);
     if (tintColor) tintColor[3] = 1.0f;
   }
   const auto drawDeadline = std::chrono::steady_clock::now() + std::chrono::microseconds(kMaxDrawUs);
-  // Atlas draws every face. Native block models only cover the full blocks.
-  const bool partialOnly = drewNative || (textured::enabled() && mesh->blocks.empty());
-  const bool drawFill = haveFace && !drewAtlas && (partialOnly ? !mesh->partialQuads.empty()
-                                                              : gFill.load(std::memory_order_relaxed) && !mesh->quads.empty());
+  // Only faces actually drawn this frame are exempt from the nearest-first box pass.
+  const NativeCoverage *native = drewNative ? &coverage : nullptr;
+  const bool drawFill = haveFace && !drewAtlas && !mesh->quads.empty() &&
+                        (textured::enabled() || gFill.load(std::memory_order_relaxed));
   const bool drawBlockOutlines = haveLine && gOutlines.load(std::memory_order_relaxed) && !mesh->blockLines.empty();
   static std::vector<uint32_t> quadSecs, lineSecs;  // render thread only, reused across frames
   if ((drawFill || drawBlockOutlines) && !mesh->sections.empty()) {
     selectVisibleSections(mesh->sections, cam, kQuadDrawRadius, kLineDrawRadius, drawFill ? kMaxDrawQuads : 0,
-                          drawBlockOutlines ? kMaxDrawLines : 0, quadSecs, lineSecs, partialOnly);
+                          drawBlockOutlines ? kMaxDrawLines : 0, quadSecs, lineSecs, native);
   }
   if (drawFill) {
     const float alpha = gAlpha.load(std::memory_order_relaxed);
-    if (!mesh->sections.empty()) drawSectionQuads(screenContext, tess, faceMat, *mesh, quadSecs, cam, alpha, drawDeadline, partialOnly);
+    if (!mesh->sections.empty()) drawSectionQuads(screenContext, tess, faceMat, *mesh, quadSecs, cam, alpha, drawDeadline, native);
     else drawQuads(screenContext, tess, faceMat, mesh->quads, cam, alpha, kMaxDrawQuads, drawDeadline);
   }
   if (haveLine) {
