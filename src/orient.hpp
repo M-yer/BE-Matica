@@ -165,6 +165,8 @@ inline int clickFace(std::string_view block, std::string_view key, const StateVa
   constexpr std::string_view prefix = "minecraft:";
   if (block.substr(0, prefix.size()) == prefix) block.remove_prefix(prefix.size());
   if (key.substr(0, prefix.size()) == prefix) key.remove_prefix(prefix.size());
+  // A hopper points into the block it was clicked on; clicked on a top or bottom it points down.
+  if (block == "hopper" && key == "facing_direction" && !v.isText && v.i >= 0 && v.i <= 5) return v.i >= 2 ? v.i ^ 1 : 1;
   if (key != "facing_direction" || v.isText || v.i < 2 || v.i > 5) return -1;
   if (endsWith(block, "wall_sign") || endsWith(block, "wall_banner") || block == "skull") return v.i;
   return -1;

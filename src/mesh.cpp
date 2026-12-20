@@ -285,6 +285,20 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
 
   const bool hasPlaced = placed && !placed->empty();
   const auto &layer0 = s.layers[0];
+  // An arm goes with its piston, the one next to it on the arm's axis.
+  auto pistonPlaced = [&](int x, int y, int z, const BlockState &arm) {
+    const nbt::Tag *facing = arm.states.get("facing_direction");
+    const int axis = facing && facing->i >= 4 ? 0 : facing && facing->i >= 2 ? 2 : 1;
+    for (int side : {-1, 1}) {
+      std::array<int, 3> n{x, y, z};
+      n[axis] += side;
+      if (n[axis] < 0 || n[axis] >= s.size[axis]) continue;
+      const int32_t p = layer0[s.index(n[0], n[1], n[2])];
+      const auto c = cellOf(n[0], n[1], n[2]);
+      if (p >= 0 && s.palette[p].name.ends_with("piston") && placed->count(packWorld(c[0], c[1], c[2]))) return true;
+    }
+    return false;
+  };
   for (int x = 0; x < sx; ++x)
     for (int y = 0; y < sy; ++y) {
       if (!shownLayer(y)) continue;
@@ -295,6 +309,7 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
         if (hasPlaced) {
           const auto c = cellOf(x, y, z);
           if (placed->count(packWorld(c[0], c[1], c[2]))) continue;
+          if (isPistonArm(s.palette[idx].name) && pistonPlaced(x, y, z, s.palette[idx])) continue;
         }
         solid[i] = 1;
       }
@@ -505,7 +520,7 @@ int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &vi
   }
   const int32_t idx = s.layers[0][s.index(cx, y, cz)];
   if (wantsAir) *wantsAir = idx >= 0 && s.palette[idx].name == "minecraft:air";
-  return idx >= 0 && !isEmpty(s.palette[idx].name) ? idx : -1;
+  return idx >= 0 && !isEmpty(s.palette[idx].name) && !isPistonArm(s.palette[idx].name) ? idx : -1;
 }
 
 }  // namespace bematica

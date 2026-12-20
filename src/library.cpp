@@ -116,7 +116,7 @@ std::vector<Material> countMaterials(const Structure &s) {
     if (!perEntry[k]) continue;
     std::string name = s.palette[k].name;
     if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
-    if (name == "air" || name == "structure_void") continue;
+    if (name == "air" || name == "structure_void" || isPistonArm(name)) continue;
     auto it = std::find_if(out.begin(), out.end(), [&](const Material &m) { return m.name == name; });
     if (it == out.end()) {
       Material m;
@@ -172,7 +172,7 @@ std::vector<Material> materialProgress(const Structure &s, const std::array<int,
     if (!perEntry[k] && !builtPerEntry[k]) continue;
     std::string name = s.palette[k].name;
     if (name.rfind("minecraft:", 0) == 0) name.erase(0, 10);
-    if (name == "air" || name == "structure_void") continue;
+    if (name == "air" || name == "structure_void" || isPistonArm(name)) continue;
     if (perEntry[k]) byName[name].count += perEntry[k];
     if (builtPerEntry[k]) builtByName[name] += builtPerEntry[k];
   }
@@ -223,6 +223,22 @@ std::shared_ptr<const Structure> applySubstitutions(const std::shared_ptr<const 
                                                     blocks.empty() ? 0 : blocks.front().version});
   }
   return copy;
+}
+
+bool needsFloor(const BlockState &b) {
+  std::string_view name = b.name;
+  if (name.starts_with("minecraft:")) name.remove_prefix(10);
+  for (const std::string_view end : {"redstone_wire", "_repeater", "_comparator", "rail", "_carpet", "_pressure_plate", "snow_layer"})
+    if (name.ends_with(end)) return true;
+  if (name.ends_with("_button")) {
+    const nbt::Tag *f = b.states.get("facing_direction");
+    return f && f->i == 1;
+  }
+  if (name.ends_with("torch")) {
+    const nbt::Tag *f = b.states.get("torch_facing_direction");
+    return f && f->s == "top";
+  }
+  return false;
 }
 
 void unpowerBlocks(Structure &s) {

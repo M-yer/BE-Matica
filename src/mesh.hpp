@@ -113,8 +113,12 @@ inline std::array<int, 3> unpackWorld(uint64_t v) {
   return {signed21(v >> 42), signed21((v >> 21) & 0x1FFFFF), signed21(v & 0x1FFFFF)};
 }
 
+// The arm of an extended piston. No item places it: the piston pushes it out by itself once it is powered, so it is only
+// drawn, as part of its piston, and never wanted or counted.
+inline bool isPistonArm(const std::string &name) { return name.ends_with("piston_arm_collision"); }
+
 // Palette index the structure wants at a world block, or -1 when the block is outside the structure,
-// hidden by the layer view, or air / structure void. `wantsAir` (optional) tells a visible cell the structure
+// hidden by the layer view, a piston's arm, or air / structure void. `wantsAir` (optional) tells a visible cell the structure
 // explicitly wants empty (an air entry) from the other -1 cases.
 int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world,
                    bool *wantsAir = nullptr);

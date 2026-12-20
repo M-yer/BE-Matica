@@ -288,3 +288,4 @@ build: compare FPS with v0.2.0-beta.1. 4) 1.26.66: panel tap shows the version m
 - BUG-29 Bedrock-palette .litematic, BUG-30 blocks hidden behind see-through ones + outlines, BUG-31 paste skips air. Tests and arm64 build pass.
 - mcstructure_test expected the old wrong face count (10), corrected to 11.
 - Next: check on the tablet with the castle and Hitman's farm, then release. BUG-32 (item frame contents) belongs with the block-entity models work.
+- Owner's tablet test of the first 0.2.6 build: buttons, rails, slime OK with Hitman's .litematic. Second 0.2.6 build adds BUG-33..37 (comparator, hopper, dropper direction, piston under dust, piston arm). Tests pass, all signatures unique on 1.26.70.3 and 1.26.71.1, not tried on a device.

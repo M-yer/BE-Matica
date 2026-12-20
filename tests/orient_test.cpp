@@ -71,6 +71,12 @@ int main() {
     CHECK(orient::clickFace("standing_sign", "facing_direction", north) == -1);
     CHECK(orient::clickFace("wall_sign", "direction", north) == -1);
     CHECK(orient::clickFace("wall_sign", "facing_direction", text) == -1);
+    // A hopper pointing north was clicked on the south side of the block it feeds; a down one on a top.
+    StateValue down{0, {}, false};
+    CHECK(orient::clickFace("minecraft:hopper", "facing_direction", north) == 3);
+    CHECK(orient::clickFace("hopper", "facing_direction", east) == 4);
+    CHECK(orient::clickFace("hopper", "facing_direction", down) == 1);
+    CHECK(orient::clickFace("hopper", "toggle_bit", down) == -1);
     StateValue r{2, {}, false};  // north rotated a quarter turn clockwise faces east
     orient::transformState("wall_sign", "facing_direction", r, 1, false);
     CHECK(orient::clickFace("wall_sign", "facing_direction", r) == 5);

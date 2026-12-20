@@ -71,6 +71,9 @@ std::shared_ptr<const Structure> applySubstitutions(const std::shared_ptr<const 
 // so they count, match the held item and get oriented like the rest. The comparator's lit bit is cleared with it.
 void unpowerBlocks(Structure &s);
 
+// The game only keeps this block on top of another one (dust, rails, floor buttons...), so that one has to come first.
+bool needsFloor(const BlockState &b);
+
 // Thread-safe rolling on-device log file (e.g. bematica.log next to settings.txt). Rotates to <path>.1 at maxBytes.
 class FileLog {
 public:

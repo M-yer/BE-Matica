@@ -5,6 +5,7 @@
 #include "game_capture.hpp"
 #include "hologram.hpp"
 #include "itemmap.hpp"
+#include "library.hpp"
 #include "mesh.hpp"
 #include "orient.hpp"
 
@@ -273,6 +274,28 @@ bool interactable(const World &w, const Cell &c) {
   return block && types.count(untag(at<void *>(block, off::Block_blockType)));
 }
 
+// Spots where the game just refused the block, so the next try goes to another spot instead of the same one again.
+// Per thread: only the thread that places uses its own.
+constexpr auto kRefusedLife = std::chrono::seconds(2);
+thread_local std::map<Cell, std::chrono::steady_clock::time_point> tRefused;
+
+void noteResult(const Cell &c, bool placed) {
+  if (!placed) {
+    if (tRefused.size() > 256) tRefused.clear();
+    tRefused[c] = std::chrono::steady_clock::now() + kRefusedLife;
+    return;
+  }
+  tRefused.erase(c);
+  for (const auto &d : kFaceDir) tRefused.erase(Cell{c[0] + d[0], c[1] + d[1], c[2] + d[2]});  // these have a support now
+}
+
+// False while the game would refuse `c`: nothing under a block that needs a floor, or it was refused a moment ago.
+bool canPlaceNow(const Structure &s, int32_t palette, const World &w, const Cell &c) {
+  if (needsFloor(s.palette[palette]) && w.isAir(Cell{c[0], c[1] - 1, c[2]})) return false;
+  const auto it = tRefused.find(c);
+  return it == tRefused.end() || it->second < std::chrono::steady_clock::now();
+}
+
 // The first structure block along the view ray that is still empty in the world, stopping at the block
 // that was actually clicked or, with nothing clicked, at reach. Filled cells are skipped: the ray passes
 // through plants like grass and flowers, which aren't air.
@@ -292,7 +315,8 @@ bool findTarget(const hologram::Snapshot &h, const World &w, const Vec3f &eye, c
   float t = 0;  // distance travelled along the ray
   for (int i = 0; i < 64 && t <= kReach + 1; ++i) {
     if (clicked && c == *clicked) return false;
-    if (c != head && c != feet && expectedAt(*h.structure, h.origin, h.view, c) >= 0 && w.isAir(c)) {
+    const int32_t want = c != head && c != feet ? expectedAt(*h.structure, h.origin, h.view, c) : -1;
+    if (want >= 0 && w.isAir(c) && canPlaceNow(*h.structure, want, w, c)) {
       out = c;
       return true;
     }
@@ -315,7 +339,9 @@ void say(const std::string &text) {
 // Places the held block into `target` by clicking the face of a solid neighbour. The game checks the
 // placement against its current hit result, so that is pointed at the same face for the call.
 // `preferFace` (-1: none) is tried first, for blocks whose facing the game takes from the clicked face.
-bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t hand, bool flag, int preferFace = -1) {
+// `airFace`: without a support there, air place may click the empty target cell with that same face.
+bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t hand, bool flag, int preferFace = -1,
+             bool airFace = false) {
   // Clicking an interactable block (barrel, door, lever...) uses it instead of placing, so those supports are left out
   // whenever another support or air place can take the click.
   bool otherSupport = gAirPlace.load(std::memory_order_relaxed);
@@ -329,11 +355,12 @@ bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t
     if (step == 0 && preferFace < 0) continue;
     // A block whose facing comes from the clicked face (wall sign...) is placed on that face or not at all: any other
     // support would place a different block (a standing sign on top) that the structure does not want.
-    if (step > 0 && preferFace >= 0) break;
+    if (step > 0 && preferFace >= 0 && !airFace) break;
+    if (step > 0 && step < 7 && preferFace >= 0) continue;
     const uint8_t face = static_cast<uint8_t>(step == 0 ? preferFace : step - 1);
     const bool air = face == 6;
     if (air && !gAirPlace.load(std::memory_order_relaxed)) break;
-    const uint8_t clickFace = air ? 1 : face;
+    const uint8_t clickFace = air ? static_cast<uint8_t>(preferFace >= 0 ? preferFace : 1) : face;
     const Cell n = air ? target
                        : Cell{target[0] - kFaceDir[face][0], target[1] - kFaceDir[face][1],
                               target[2] - kFaceDir[face][2]};
@@ -376,8 +403,10 @@ bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t
 
     if (hr) std::memcpy(hr + off::HitResult_type, savedHr, sizeof(savedHr));
     if (alt && !placed) std::memcpy(static_cast<char *>(gm) + off::GameMode_altHitPos, savedAlt, sizeof(savedAlt));
+    noteResult(target, placed);
     return placed;
   }
+  noteResult(target, false);
   say("Nothing to place it against");
   return false;
 }
@@ -991,6 +1020,8 @@ const TypeStates &typeStates(uintptr_t type, const StateLayout &L) {
   return out;
 }
 
+const void *defaultBlock(const void *type);
+
 // 1 done (ok or failed, logged), 0 the server does not have the block yet.
 int runOrient(void *serverPlayer, OrientJob &j) {
   void *source = sourceOf(serverPlayer);
@@ -1025,6 +1056,15 @@ int runOrient(void *serverPlayer, OrientJob &j) {
       slot != untag(reinterpret_cast<void *>(gSetBlock)))
     return done("failed", "BlockSource::setBlock is not where expected");
   const BlockChangeContext ctx = gMakeCtx(0);
+  if (j.name.ends_with("_comparator")) {
+    // A comparator has a block entity: take it out and set it fresh, as paste does, never swap the block under its entity.
+    const void *airType = blockTypeOf("minecraft:air");
+    void *air = airType ? const_cast<void *>(defaultBlock(airType)) : nullptr;
+    const Permutation empty = air ? permutationFor(air, untag(airType), "minecraft:air", {}, {}) : Permutation{};
+    if (!empty.raw || !empty.error.empty()) return done("failed", "no air block");
+    const BlockChangeContext clear = gMakeCtx(0);
+    reinterpret_cast<SetBlockFn>(slot)(source, &j.pos, reinterpret_cast<void *>(empty.raw), 3, nullptr, &clear);
+  }
   const bool set = reinterpret_cast<SetBlockFn>(slot)(source, &j.pos, reinterpret_cast<void *>(wantedRaw), 3, nullptr, &ctx);
   const bool now = reinterpret_cast<uintptr_t>(gGetBlock(source, j.pos)) == wantedRaw;
   return done(set && now ? "ok" : "failed",
@@ -1335,7 +1375,7 @@ bool hasBlockEntity(const std::string &n) {
       "jukebox", "beacon", "enchanting_table", "bed", "command_block", "chain_command_block", "repeating_command_block",
       "decorated_pot", "daylight_detector", "conduit", "bell", "campfire", "soul_campfire", "end_portal", "end_gateway",
       "mob_spawner", "trial_spawner", "vault", "structure_block", "jigsaw", "sculk_sensor", "calibrated_sculk_sensor",
-      "sculk_shrieker", "sculk_catalyst", "skull", "comparator", "unpowered_comparator", "powered_comparator", "cauldron"};
+      "sculk_shrieker", "sculk_catalyst", "skull", "cauldron"};  // comparators: see runOrient
   for (const auto e : exact)
     if (n == e) return true;
   for (const std::string_view suffix : {"_sign", "_banner", "shulker_box", "_bed", "_head", "_skull", "_hanging_sign"})
@@ -1359,6 +1399,12 @@ int nativeFace(const Context &ctx, const Cell &target) {
     return orient::clickFace(bs.name, bs.states.keys[i], v);
   }
   return -1;
+}
+
+// A hopper takes its facing from the clicked face even with nothing behind it, unlike a wall sign.
+bool faceInAir(const Context &ctx, const Cell &target) {
+  const int32_t idx = expectedAt(*ctx.h.structure, ctx.h.origin, ctx.h.view, target);
+  return idx >= 0 && ctx.h.structure->palette[idx].name == "minecraft:hopper";
 }
 
 // The placement-time facing the structure wants for `cell`, or false when the block is not one the installed placement hooks cover.
@@ -1604,7 +1650,7 @@ bool printOne(void *gm, const Context &ctx, uint8_t hand, bool flag) {
           const Wanted w = wantedFor(st.palette[idx].name);
           it->second = w.type && (stackMatches(held, w) || (autoSelect && hotbarSlotWith(ctx.player, w) >= 0));
         }
-        if (!it->second || !ctx.world.isAir(c) || wantsLiquid(ctx, c)) continue;
+        if (!it->second || !ctx.world.isAir(c) || wantsLiquid(ctx, c) || !canPlaceNow(st, idx, ctx.world, c)) continue;
         // The player's own feet and head: a block there would be refused.
         if (c[0] == center[0] && c[2] == center[2] && (c[1] == center[1] || c[1] == center[1] - 1)) continue;
         spots.emplace_back(d2, c);
@@ -1614,7 +1660,7 @@ bool printOne(void *gm, const Context &ctx, uint8_t hand, bool flag) {
     const Cell &target = spots[i].second;
     if (!holdingRight(ctx, target, hand)) continue;
     const bool facing = postFacing(ctx, target);
-    const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeFace(ctx, target));
+    const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeFace(ctx, target), faceInAir(ctx, target));
     if (placed) {
       trace("EasyPlace print: placed at {} {} {}", target[0], target[1], target[2]);
       hologram::checkPlaced(target[0], target[1], target[2]);
@@ -1691,11 +1737,12 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
     tInside = true;
     const bool placed = orig(gm, pos, face, hand, flag);
     tInside = false;
+    noteResult(target, placed);
     if (placed) queueOrient(ctx, target);
     else if (facing) dropFacing(target);
     return afterPlace(ctx, placed);
   }
-  const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeClick);
+  const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeClick, faceInAir(ctx, target));
   if (placed) queueOrient(ctx, target);
   else if (facing) dropFacing(target);
   return afterPlace(ctx, placed);
@@ -1737,7 +1784,7 @@ bool useItemDetour(void *gm, void *stack, uint32_t flag) {
   }
   trace("EasyPlace air: placing at {} {} {}", target[0], target[1], target[2]);
   const bool facing = postFacing(ctx, target);
-  const bool placed = placeAt(gm, ctx.player, ctx.world, target, 0, false, nativeFace(ctx, target));
+  const bool placed = placeAt(gm, ctx.player, ctx.world, target, 0, false, nativeFace(ctx, target), faceInAir(ctx, target));
   if (placed) {
     hologram::checkPlaced(target[0], target[1], target[2]);
     queueOrient(ctx, target);

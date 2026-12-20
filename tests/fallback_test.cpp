@@ -1,4 +1,5 @@
 #include "textured.hpp"
+#include "library.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -111,6 +112,27 @@ int main() {
     box.layers[0][13] = 1;
     auto b = buildMesh(box, {}, {}, 1000);
     assert(std::any_of(b.blocks.begin(), b.blocks.end(), [](auto &c) { return c.palette == 1; }) == shown);
+  }
+  // A piston's arm is drawn until its piston is there, and is never a block to place.
+  {
+    Structure p;
+    p.size = {1, 2, 1};
+    p.palette = {block("sticky_piston"), block("sticky_piston_arm_collision")};
+    for (auto &b : p.palette) nbt::put(b.states, "facing_direction", nbt::makeInt(nbt::Type::Int, 0));
+    p.layers[0] = {1, 0};  // arm below the piston
+    const auto hasArm = [&](const std::unordered_set<uint64_t> &placed) {
+      const auto m = buildMesh(p, {}, {}, 1000, &placed);
+      const auto arm = [](auto &c) { return c.palette == 1; };
+      return std::any_of(m.blocks.begin(), m.blocks.end(), arm) || std::any_of(m.parts.begin(), m.parts.end(), arm);
+    };
+    assert(hasArm({}) && !hasArm({packWorld(0, 1, 0)}));
+    assert(expectedAt(p, {}, {}, {0, 0, 0}) == -1 && expectedAt(p, {}, {}, {0, 1, 0}) == 0);
+    assert(countMaterials(p).size() == 1);
+    assert(needsFloor(block("redstone_wire")) && needsFloor(block("golden_rail")) && needsFloor(block("red_carpet")));
+    assert(!needsFloor(block("sticky_piston")) && !needsFloor(block("stone_button")));
+    auto button = block("stone_button");
+    nbt::put(button.states, "facing_direction", nbt::makeInt(nbt::Type::Int, 1));
+    assert(needsFloor(button));
   }
   // The outline of iron bars is a post, not a full block.
   assert(extent(block("iron_bars")).first.x == 7.0f / 16 && extent(block("oak_slab")).second.y == 0.5f);

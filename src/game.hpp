@@ -124,7 +124,7 @@ constexpr const char *PlacementBarrel =
 constexpr uintptr_t PlacementBarrelOffset = 144;
 // DispenserBlock's override, shared by the dropper.
 constexpr const char *PlacementDispenser =
-    "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 00 E4 00 2F F3 03 00 AA E0 03 01 AA E1 03 02 AA ? ? ? ? F5 03 00 2A E0 03 13 AA ? ? ? ? 14 34 40 F9 ? ? ? ? ? ? ? ? 01 D9 45 F9 F3 03 00 AA 89 DA 40 F9 ? ? ? ? 8A C2 06 91 0B 01 80 52 E8 03 0A AA 2C 11 40 F9 9F 01 01 EB 6C 31 9F 9A 08 31 89 9A 29 69 6C F8 ? ? ? ? 1F 01 0A EB ? ? ? ? 09 11 40 F9 3F 00 09 EB ? ? ? ? A2 1E 00 12 E0 03 14 AA ? ? ? ? ? ? ? ? F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 88 0E 05 91 89 16 45 39 08 01 40 79 08 41 09 2A ? ? ? ? E0 03 14 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 ? ? ? ? 00 A1 00 91 A2 1E 00 12 E1 03 03 2A 83 A2 07 91 ? ? ? ? ? ? ? ? E0 03 13 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 FD 7B BD A9";
+    "FD 7B BD A9 F5 0B 00 F9 F4 4F 02 A9 FD 03 00 91 00 E4 00 2F F3 03 00 AA E0 03 01 AA E1 03 02 AA ? ? ? ? F5 03 00 2A E0 03 13 AA ? ? ? ? 14 34 40 F9 ? ? ? ? ? ? ? ? ? ? ? ? F3 03 00 AA 89 DA 40 F9 ? ? ? ? 8A C2 06 91 0B 01 80 52 E8 03 0A AA 2C 11 40 F9 9F 01 01 EB 6C 31 9F 9A 08 31 89 9A 29 69 6C F8 ? ? ? ? 1F 01 0A EB ? ? ? ? 09 11 40 F9 3F 00 09 EB ? ? ? ? A2 1E 00 12 E0 03 14 AA ? ? ? ? ? ? ? ? F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 88 0E 05 91 89 16 45 39 08 01 40 79 08 41 09 2A ? ? ? ? E0 03 14 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 ? ? ? ? 00 A1 00 91 A2 1E 00 12 E1 03 03 2A 83 A2 07 91 ? ? ? ? ? ? ? ? E0 03 13 AA F4 4F 42 A9 F5 0B 40 F9 FD 7B C3 A8 C0 03 5F D6 FD 7B BD A9";
 
 // Textured hologram (experimental)
 // BlockTessellator::BlockTessellator(BlockSource*) — the object is kBlockTessellatorSize bytes
