@@ -177,3 +177,13 @@ Assigned so all `.cpp` files are **completely disjoint** across Groups A, B, and
 - `src/game.hpp` + `src/hologram.cpp`: reconciled `off::BlockSource_vtSetBlock = 0x100` on 1.26.70.3 (`e17f711`, fixing Group C's stale `0xF8` that would have failed orient/paste `BlockSource::setBlock` checks).
 - `src/hologram.hpp`: Group C (`BUG-18`) used existing `hologram::placedCells()` and `hologram::checkPlaced()` cleanly with zero signature conflicts.
 - `scripts/test.sh`: merged both Group A (`panel_test`) and Group C (`easyplace_test`) entries cleanly (`4afadc6`).
+
+---
+
+## After polish: performance (owner, 2026-12-20: polish the mod first, then do these)
+
+Goal: BE-Matica into the Hall of Fame.
+
+- **View culling:** `textured.cpp` `drawCached` draws every section within 192 blocks, also those behind the camera. Tablet (Adreno 610), castle 191,048 blocks: 350 of 449 sections, about 6.5 ms per frame, 44 FPS facing mostly away from it (89 in the empty world). Skip sections outside the view frustum. Little gain with the whole build in view.
+- **Other optimizations:** fewer draw calls for far sections, then building sections off the render thread.
+- Measure with `DevTools/tablet-test-1217/bemtest.sh` before and after.
