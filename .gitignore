@@ -3,3 +3,11 @@ release/
 *.levipack
 .cache/
 compile_commands.json
+
+# Internal working notes stay local
+BRIEF*.md
+BUGS.md
+progress.md
+PHONE-TEST.md
+AGENTS.md
+CLAUDE.md
