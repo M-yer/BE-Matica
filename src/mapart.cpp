@@ -1,3 +1,4 @@
+// Map art generator, inspired by the one in LHolo by MarmieQi (https://github.com/MarmieQi/LHolo).
 #include "mapart.hpp"
 #include "blockmap.hpp"
 

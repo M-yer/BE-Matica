@@ -4,7 +4,7 @@ An open-source, Litematica-style schematic mod for **Minecraft Bedrock Edition o
 
 Load a saved build, see it as a ghost preview in your world, and build it block by block.
 
-BE-Matica is based on [Structura](https://github.com/Zxwmwmwm/Structura) by ZXW, rewritten from scratch.
+BE-Matica is based on [Structura](https://github.com/Zxwmwmwm/Structura) by ZXW. Its textured hologram and map art draw on [LHolo](https://github.com/MarmieQi/LHolo) by MarmieQi (see [Credits](#credits)).
 
 > **Status: early but usable.** Preview, layers, material list and Easy Place work on a test device; expect rough edges.
 
@@ -40,10 +40,18 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first,
 
 ## Credits
 
-- [Structura](https://github.com/Zxwmwmwm/Structura) by ZXW ([Zxwmwmwm](https://github.com/Zxwmwmwm)): BE-Matica is based on Structura and rewritten from scratch; no Structura code is included.
+- [Structura](https://github.com/Zxwmwmwm/Structura) by ZXW ([Zxwmwmwm](https://github.com/Zxwmwmwm)): BE-Matica is based on Structura; no Structura code is included.
+- [LHolo](https://github.com/MarmieQi/LHolo) by [MarmieQi](https://github.com/MarmieQi) (GPL-3.0):
+  - **Textured hologram:** how to keep the section meshes and position them with the game's world matrix was learned by studying LHolo's Android build. LHolo was also studied for how placed blocks are rendered.
+  - **Map art:** the map art generator was inspired by LHolo's.
+- [LeviDDUI](vendor/leviddui) (MIT, see its [licence](vendor/leviddui/LICENSE)): the runtime behind the Ore UI menu.
 - Panel icons from [Lucide](https://lucide.dev) (ISC licence, © Lucide Icons and Contributors), drawn with [lunasvg](https://github.com/sammycage/lunasvg) (MIT).
 - Java → Bedrock block table: [PrismarineJS/minecraft-data](https://github.com/PrismarineJS/minecraft-data) (MIT), see [data/README.md](data/README.md).
 - Sample `.litematic` test files: [schematic4j](https://github.com/SandroHc/schematic4j) (MIT), see [tests/data/litematic](tests/data/litematic).
+
+### An apology to MarmieQi
+
+LHolo should have been credited here from the start, and it wasn't. The credit in the code was also removed in December, and the `LICENSE` file in this repository was a copy of LHolo's with MarmieQi's name still in it. That was my responsibility. The credit is back, and the licence file is now the standard GPL-3.0 text. I'm sorry, MarmieQi.
 
 ## Ore UI menu
 

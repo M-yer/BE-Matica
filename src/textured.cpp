@@ -63,8 +63,9 @@ struct TextureHolder { unsigned char bytes[0x30]; };
 using TextureWrapFn = TextureHolder (*)(uint64_t resource, bool flag, const void *variant);
 TextureWrapFn gWrap = nullptr;
 
-// Retained meshes: each 16^3 section of the hologram is tessellated once into a game mce::Mesh with section-relative
-// positions. Each frame the top of the world matrix stack (ScreenContext+0x18) is translated to the section, the mesh
+// Retained meshes (approach learned by studying LHolo's 26.60 Android build, by MarmieQi, GPL-3.0,
+// https://github.com/MarmieQi/LHolo): each 16^3 section of the hologram is tessellated once into a game mce::Mesh with
+// section-relative positions. Each frame the top of the world matrix stack (ScreenContext+0x18) is translated to the section, the mesh
 // drawn, and the matrix put back. The 5 helper pointers are extracted structurally from the slot-0 renderMeshImmediately
 // BL sequence and cross-checked against the TessellatorEnd and MeshDtor signatures.
 struct alignas(16) MeshBuf {
@@ -445,7 +446,7 @@ void buildSection(Section &sec, void *tess, char *blockTess, char *worldTess, co
   if (sec.built && sec.retry) sec.retryAt = Clock::now() + std::chrono::seconds(1 << std::min(sec.retries++, 5));
 }
 
-// Top of the world matrix stack (column-major mat4), or null.
+// Top of the world matrix stack (column-major mat4), or null. Learned from LHolo by MarmieQi (GPL-3.0).
 float *worldMatrix(void *screenContext) {
   const char *stack = nullptr, *map = nullptr, *block = nullptr;
   if (!readPtr(screenContext, ScreenContext_worldMatrixStack, stack)) return nullptr;
