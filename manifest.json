@@ -3,6 +3,6 @@
   "name": "BE-Matica",
   "author": "BE-Matica contributors",
   "version": "0.2.6",
-  "description": "Open-source Litematica-style schematic mod for Minecraft Bedrock on Android (LeviLaunchroid). Based on Structura by ZXW, rewritten from scratch.",
+  "description": "Open-source Litematica-style schematic mod for Minecraft Bedrock on Android (LeviLaunchroid). Based on Structura (by ZXW), rewritten from scratch.",
   "entry": "libBEMatica.so"
 }
