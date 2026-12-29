@@ -1,0 +1,14 @@
+format = 4
+id = "github.com/M-yer/BE-Matica"
+version = "0.2.8"
+
+[info]
+name = "BE-Matica"
+description = "Litematica-style schematics for Minecraft Bedrock on Android: see a build as a hologram and place it block by block. Based on Structura by ZXW; textured hologram and map art draw on LHolo by MarmieQi."
+tags = ["native", "utility", "building"]
+
+[[variants.""]]
+side = "client"
+platform = "android-arm64"
+preserve = ["mods/BE-Matica/config/config.json"]
+assets = [{ type = "mcmod", urls = ["https://github.com/M-yer/BE-Matica/releases/download/v{{version}}/BE-Matica.mcmod"] }]
