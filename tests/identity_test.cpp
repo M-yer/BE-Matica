@@ -8,40 +8,32 @@
 using namespace bematica::game;
 
 namespace {
-// Toy signature scanner over an in-memory byte buffer (mirrors pl::memory::resolveSignatures for host tests).
-std::unordered_map<std::string, uintptr_t> scanBuffer(const std::vector<uint8_t> &buf,
-                                                      const std::vector<std::string> &sigs) {
-  std::unordered_map<std::string, uintptr_t> out;
+// Toy signature scanner over an in-memory byte buffer (mirrors pl::memory::resolveSignature for host tests).
+uintptr_t scanBuffer(const std::vector<uint8_t> &buf, std::string_view sig) {
   const auto base = reinterpret_cast<uintptr_t>(buf.data());
-  for (const std::string &sig : sigs) {
-    std::vector<int> pat;
-    for (size_t i = 0; i < sig.size();) {
-      while (i < sig.size() && sig[i] == ' ') ++i;
-      if (i >= sig.size()) break;
-      if (sig[i] == '?') {
-        pat.push_back(-1);
-        while (i < sig.size() && sig[i] != ' ') ++i;
-      } else {
-        pat.push_back(static_cast<int>(std::strtoul(sig.c_str() + i, nullptr, 16)));
-        while (i < sig.size() && sig[i] != ' ') ++i;
-      }
+  std::vector<int> pat;
+  for (size_t i = 0; i < sig.size();) {
+    while (i < sig.size() && sig[i] == ' ') ++i;
+    if (i >= sig.size()) break;
+    if (sig[i] == '?') {
+      pat.push_back(-1);
+      while (i < sig.size() && sig[i] != ' ') ++i;
+    } else {
+      const std::string token(sig.substr(i, sig.find(' ', i) - i));
+      pat.push_back(static_cast<int>(std::strtoul(token.c_str(), nullptr, 16)));
+      while (i < sig.size() && sig[i] != ' ') ++i;
     }
-    uintptr_t hit = 0;
-    for (size_t pos = 0; !pat.empty() && pos + pat.size() <= buf.size(); ++pos) {
-      bool ok = true;
-      for (size_t k = 0; k < pat.size(); ++k)
-        if (pat[k] >= 0 && buf[pos + k] != static_cast<uint8_t>(pat[k])) {
-          ok = false;
-          break;
-        }
-      if (ok) {
-        hit = base + pos;
+  }
+  for (size_t pos = 0; !pat.empty() && pos + pat.size() <= buf.size(); ++pos) {
+    bool ok = true;
+    for (size_t k = 0; k < pat.size(); ++k)
+      if (pat[k] >= 0 && buf[pos + k] != static_cast<uint8_t>(pat[k])) {
+        ok = false;
         break;
       }
-    }
-    out[sig] = hit;
+    if (ok) return base + pos;
   }
-  return out;
+  return 0;
 }
 
 void testPrologueFallback() {
@@ -65,15 +57,15 @@ void testPrologueFallback() {
       {"Disabled", "99 98 97 96 95 94 93 92 91 90 89 88 87 86 85 84 83 82", "", 0},
   };
 
-  // Unhooked: resolves in a single pass with zero fallbacks.
+  // Unhooked: one lookup per signature with zero fallbacks.
   int calls = 0;
-  auto resolve = [&](const std::vector<std::string> &sigs) {
+  auto resolve = [&](std::string_view sig) {
     ++calls;
-    return scanBuffer(mem, sigs);
+    return scanBuffer(mem, sig);
   };
   std::vector<std::string> fellBack;
   auto found = resolveWithPrologueFallback(targets, resolve, &fellBack);
-  assert(calls == 1 && fellBack.empty());
+  assert(calls == 3 && fellBack.empty());
   assert(found[targets[0].sig] == base + 32 && found[targets[1].sig] == base + 128 && found[targets[2].sig] == 0);
 
   // Simulate another mod overwriting the first 16 bytes (ARM64 inline detour) of both FnA and FnB.
@@ -82,7 +74,7 @@ void testPrologueFallback() {
   calls = 0;
   fellBack.clear();
   found = resolveWithPrologueFallback(targets, resolve, &fellBack);
-  assert(calls == 2 && fellBack.size() == 2);
+  assert(calls == 5 && fellBack.size() == 2);
   assert(found[targets[0].sig] == base + 32 && found[targets[1].sig] == base + 128 && found[targets[2].sig] == 0);
 
   // BlockRegistry leaf check (adrp x0; add x0, x0, #imm; ret).

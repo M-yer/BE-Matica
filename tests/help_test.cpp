@@ -9,7 +9,7 @@ static int failures = 0;
 int main() {
   using help::Lang;
   const size_t count = help::topics(Lang::English).size();
-  for (Lang l : {Lang::English, Lang::Spanish, Lang::Portuguese}) {
+  for (Lang l : {Lang::English, Lang::Spanish, Lang::Portuguese, Lang::Chinese}) {
     CHECK(help::topics(l).size() == count);
     for (const auto &t : help::topics(l)) {
       CHECK(std::strlen(t.title) > 0);
@@ -22,6 +22,9 @@ int main() {
   CHECK(help::langForLocale("es-419") == Lang::Spanish);
   CHECK(help::langForLocale("pt-BR") == Lang::Portuguese);
   CHECK(help::langForLocale("pt_PT") == Lang::Portuguese);
+  CHECK(help::langForLocale("zh") == Lang::Chinese);
+  CHECK(help::langForLocale("zh_CN") == Lang::Chinese);
+  CHECK(help::langForLocale("zh-Hans") == Lang::Chinese);
   CHECK(help::langForLocale("en-US") == Lang::English);
   CHECK(help::langForLocale("fr") == Lang::English);
   CHECK(help::langForLocale("") == Lang::English);

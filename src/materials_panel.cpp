@@ -4,6 +4,7 @@
 
 #include "blockmap.hpp"
 #include "hologram.hpp"
+#include "i18n.hpp"
 #include "icons.hpp"
 #include "itemmap.hpp"
 #include "library.hpp"
@@ -14,8 +15,10 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <thread>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
 
 namespace bematica {
 
@@ -39,6 +42,27 @@ std::string displayName(std::string_view id) {
 }
 
 }  // namespace
+
+bool parseHudPos(std::string_view value, float &x, float &y) {
+  const size_t comma = value.find(',');
+  if (comma == std::string_view::npos) return false;
+  const std::string sx(value.substr(0, comma)), sy(value.substr(comma + 1));
+  if (sx.empty() || sy.empty()) return false;
+  char *endX = nullptr, *endY = nullptr;
+  const float vx = std::strtof(sx.c_str(), &endX), vy = std::strtof(sy.c_str(), &endY);
+  if (!endX || *endX != '\0' || !endY || *endY != '\0' || !std::isfinite(vx) || !std::isfinite(vy)) return false;
+  if (vx < 0.0f || vy < 0.0f) return false;
+  x = std::clamp(vx, 0.0f, 1.0f);
+  y = std::clamp(vy, 0.0f, 1.0f);
+  return true;
+}
+
+std::string formatHudPos(float x, float y) {
+  if (x < 0.0f || y < 0.0f || !std::isfinite(x) || !std::isfinite(y)) return {};
+  char buf[48];
+  std::snprintf(buf, sizeof buf, "%.4f,%.4f", std::clamp(x, 0.0f, 1.0f), std::clamp(y, 0.0f, 1.0f));
+  return buf;
+}
 
 void MaterialsPanel::init(std::string moduleId, std::string modId,
                           std::function<void(std::string_view, std::string_view)> control) {
@@ -85,7 +109,7 @@ void MaterialsPanel::closeSubLocked() {
 bool MaterialsPanel::onText(const pl::input::TextInputEvent &e) {
   std::lock_guard lock(mu_);
   if (!typing_) return false;
-  search_ += e.text;
+  search_ += e.text.c_str();
   searchLocked();
   scroll_ = 0;
   redrawLocked();
@@ -174,9 +198,17 @@ void MaterialsPanel::toast(std::string text) {
 }
 
 void MaterialsPanel::setLayer(int layer, int layerCount, bool single) {
+  setSlice(View::SliceBy::Y, single ? View::Layers::Single : View::Layers::All, layer, layerCount);
+}
+
+void MaterialsPanel::setSlice(View::SliceBy sliceBy, View::Layers range, int layer, int sliceCount, std::string materialName) {
   std::lock_guard lock(mu_);
-  if (layer == layer_ && layerCount == layerCount_ && single == single_) return;
-  layer_ = layer, layerCount_ = layerCount, single_ = single;
+  const bool single = range != View::Layers::All;
+  if (sliceBy == sliceBy_ && range == range_ && layer == layer_ && sliceCount == layerCount_ && single == single_ &&
+      materialName == sliceMaterial_)
+    return;
+  sliceBy_ = sliceBy, range_ = range, layer_ = layer, layerCount_ = sliceCount, single_ = single;
+  sliceMaterial_ = std::move(materialName);
   redrawLocked();
 }
 
@@ -210,6 +242,61 @@ void MaterialsPanel::setVerifyLines(const hologram::VerifySettings &lines) {
   std::lock_guard lock(mu_);
   lines_ = lines;
   redrawLocked();
+}
+
+void MaterialsPanel::setHudLayout(const HudLayout &layout) {
+  std::lock_guard lock(mu_);
+  hudLocked_ = layout.locked;
+  panelScale_ = std::clamp(layout.panelScalePct, kHudScaleMin, kHudScaleMax) / 100.0f;
+  badgeScale_ = std::clamp(layout.badgeScalePct, kHudScaleMin, kHudScaleMax) / 100.0f;
+  if (layout.panelX >= 0.0f && layout.panelY >= 0.0f && std::isfinite(layout.panelX) && std::isfinite(layout.panelY)) {
+    panelNormX_ = std::clamp(layout.panelX, 0.0f, 1.0f);
+    panelNormY_ = std::clamp(layout.panelY, 0.0f, 1.0f);
+    userMovedPanel_ = true;
+  } else {
+    panelNormX_ = panelNormY_ = -1.0f;
+    px_ = py_ = -1.0f;
+    userMovedPanel_ = false;
+  }
+  if (layout.badgeX >= 0.0f && layout.badgeY >= 0.0f && std::isfinite(layout.badgeX) && std::isfinite(layout.badgeY)) {
+    badgeNormX_ = std::clamp(layout.badgeX, 0.0f, 1.0f);
+    badgeNormY_ = std::clamp(layout.badgeY, 0.0f, 1.0f);
+    userMovedButton_ = true;
+  } else {
+    badgeNormX_ = badgeNormY_ = -1.0f;
+    bx_ = by_ = -1.0f;
+    userMovedButton_ = false;
+  }
+  redrawLocked();
+}
+
+HudLayout MaterialsPanel::hudLayout() const {
+  std::lock_guard lock(mu_);
+  return {
+      .locked = hudLocked_,
+      .panelScalePct = static_cast<int>(std::lround(panelScale_ * 100.0f)),
+      .badgeScalePct = static_cast<int>(std::lround(badgeScale_ * 100.0f)),
+      .panelX = userMovedPanel_ ? panelNormX_ : -1.0f,
+      .panelY = userMovedPanel_ ? panelNormY_ : -1.0f,
+      .badgeX = userMovedButton_ ? badgeNormX_ : -1.0f,
+      .badgeY = userMovedButton_ ? badgeNormY_ : -1.0f,
+  };
+}
+
+std::array<float, 2> MaterialsPanel::currentPanelNorm() const {
+  std::lock_guard lock(mu_);
+  if (userMovedPanel_ && panelNormX_ >= 0.0f && panelNormY_ >= 0.0f) return {panelNormX_, panelNormY_};
+  if (lastSw_ > 0.0f && lastSh_ > 0.0f && px_ >= 0.0f && py_ >= 0.0f)
+    return {std::clamp(px_ / lastSw_, 0.0f, 1.0f), std::clamp(py_ / lastSh_, 0.0f, 1.0f)};
+  return {0.21f, 0.12f};
+}
+
+std::array<float, 2> MaterialsPanel::currentBadgeNorm() const {
+  std::lock_guard lock(mu_);
+  if (userMovedButton_ && badgeNormX_ >= 0.0f && badgeNormY_ >= 0.0f) return {badgeNormX_, badgeNormY_};
+  if (lastSw_ > 0.0f && lastSh_ > 0.0f && bx_ >= 0.0f && by_ >= 0.0f)
+    return {std::clamp(bx_ / lastSw_, 0.0f, 1.0f), std::clamp(by_ / lastSh_, 0.0f, 1.0f)};
+  return {0.15f, 0.12f};
 }
 
 bool MaterialsPanel::insideLocked(float x, float y) const {
@@ -256,13 +343,13 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
 
     const float slop = std::max(12.0f, row_ * 0.45f);
     if (action == kMove) {
-      const bool canDrag = movingButton_ || movingPanel_ || (tab_ == Tab::Blocks && downY_ > listTop_);
+      const bool canDrag = (!hudLocked_ && (movingButton_ || movingPanel_)) || (tab_ == Tab::Blocks && downY_ > listTop_);
       if (canDrag && std::hypot(e.x - downX_, e.y - downY_) > slop) dragged_ = true;
-      if (dragged_ && movingButton_) {
+      if (dragged_ && movingButton_ && !hudLocked_) {
         bx_ += e.x - lastX_, by_ += e.y - lastY_;
         userMovedButton_ = true;
         redrawLocked();
-      } else if (dragged_ && movingPanel_) {
+      } else if (dragged_ && movingPanel_ && !hudLocked_) {
         px_ += e.x - lastX_, py_ += e.y - lastY_;
         userMovedPanel_ = true;
         redrawLocked();
@@ -275,77 +362,93 @@ bool MaterialsPanel::onTouch(const pl::input::TouchEvent &e) {
     }
     if (action != kUp && action != kPointerUp && action != kCancel) return true;
     activePointer_ = -1;
-    if (dragged_ || action == kCancel) return true;
-    if (movingButton_) {
-      open_ = !open_;
-      sessionLog().write('I', open_ ? "Panel opened" : "Panel closed");
-      if (!open_ && typing_) {
-        typing_ = false;
-        pl::input::hideKeyboard();
+    const bool wasDragged = dragged_;
+    const bool wasMovingPanel = movingPanel_;
+    const bool wasMovingButton = movingButton_;
+    dragged_ = movingPanel_ = movingButton_ = false;
+    if (wasDragged || action == kCancel) {
+      if (wasDragged && !hudLocked_) {
+        if (wasMovingPanel && panelNormX_ >= 0.0f && panelNormY_ >= 0.0f) {
+          key = "hud_panel_pos";
+          value = formatHudPos(panelNormX_, panelNormY_);
+        } else if (wasMovingButton && badgeNormX_ >= 0.0f && badgeNormY_ >= 0.0f) {
+          key = "hud_badge_pos";
+          value = formatHudPos(badgeNormX_, badgeNormY_);
+        }
       }
-      redrawLocked();
-      return true;
-    }
-    auto hitAt = [&](float tx, float ty) {
-      for (const auto &c : controls_)
-        if (tx >= c.x && tx <= c.x + c.w && ty >= c.y && ty <= c.y + c.h) key = c.key, value = c.value;
-    };
-    hitAt(e.x, e.y);
-    if (key.empty() && std::hypot(e.x - downX_, e.y - downY_) <= slop) hitAt(downX_, downY_);
-    if (!key.empty()) sessionLog().write('I', "Panel " + key + "=" + value);
-    // Panel-only buttons start with '_' and never reach the mod.
-    if (key == "_tab") {
-      tab_ = value == "blocks" ? Tab::Blocks : Tab::Move;
-      collapsed_ = false;
-      redrawLocked();
-      return true;
-    }
-    if (key == "_sub") {  // a row's ⋯
-      subFor_ = value;
-      search_.clear();
-      results_.clear();
-      scroll_ = 0;
-      typing_ = true;
-      pl::input::showKeyboard();
-      redrawLocked();
-      return true;
-    }
-    if (key == "_search") {
-      typing_ = true;
-      pl::input::showKeyboard();
-      redrawLocked();
-      return true;
-    }
-    if (key == "_pick" || key == "_held" || key == "_undo" || key == "_back") {
-      const std::string from = subFor_;
-      closeSubLocked();
-      redrawLocked();
-      if (key == "_back") return true;
-      value = key == "_pick" ? from + ">" + value : from;
-      key = key == "_pick" ? "substitute" : key == "_held" ? "sub_held" : "sub_undo";
-    }
-    if (key == "_hidedone") {
-      hideDone_ = !hideDone_;
-      scroll_ = 0;
-      redrawLocked();
-      return true;
-    }
-    if (key == "_menu") {  // the gear: LeviLauncher's mod menu, where the rest of BE-Matica's settings are
-      mm::requestOpenMenu();
-      return true;
-    }
-    if (key == "_collapse") {
-      collapsed_ = !collapsed_;
-      redrawLocked();
-      return true;
-    }
-    if (key.empty() && tab_ == Tab::Blocks && subFor_.empty() && e.y > listTop_ && e.y < listBottom_) {
-      const auto idx = static_cast<size_t>((e.y - listTop_ + scroll_) / itemH_);
-      if (idx < rows_.size()) {
-        const auto &name = materials_[rows_[idx]].name;
-        sessionLog().write('I', "Panel toggle material " + name);
-        if (!done_.erase(name)) done_.insert(name);
+    } else if (wasMovingButton) {
+      if (onButtonLocked(e.x, e.y) || std::hypot(e.x - downX_, e.y - downY_) <= slop) {
+        open_ = !open_;
+        sessionLog().write('I', open_ ? "Panel opened" : "Panel closed");
+        if (!open_ && typing_) {
+          typing_ = false;
+          pl::input::hideKeyboard();
+        }
         redrawLocked();
+      }
+      return true;
+    } else {
+      auto hitAt = [&](float tx, float ty) {
+        for (const auto &c : controls_)
+          if (tx >= c.x && tx <= c.x + c.w && ty >= c.y && ty <= c.y + c.h) key = c.key, value = c.value;
+      };
+      hitAt(e.x, e.y);
+      if (key.empty() && std::hypot(e.x - downX_, e.y - downY_) <= slop) hitAt(downX_, downY_);
+      if (!key.empty()) sessionLog().write('I', "Panel " + key + "=" + value);
+      // Panel-only buttons start with '_' and never reach the mod.
+      if (key == "_tab") {
+        tab_ = value == "blocks" ? Tab::Blocks : Tab::Move;
+        collapsed_ = false;
+        redrawLocked();
+        return true;
+      }
+      if (key == "_sub") {  // a row's ⋯
+        subFor_ = value;
+        search_.clear();
+        results_.clear();
+        scroll_ = 0;
+        typing_ = true;
+        pl::input::showKeyboard();
+        redrawLocked();
+        return true;
+      }
+      if (key == "_search") {
+        typing_ = true;
+        pl::input::showKeyboard();
+        redrawLocked();
+        return true;
+      }
+      if (key == "_pick" || key == "_held" || key == "_undo" || key == "_back") {
+        const std::string from = subFor_;
+        closeSubLocked();
+        redrawLocked();
+        if (key == "_back") return true;
+        value = key == "_pick" ? from + ">" + value : from;
+        key = key == "_pick" ? "substitute" : key == "_held" ? "sub_held" : "sub_undo";
+      }
+      if (key == "_hidedone") {
+        hideDone_ = !hideDone_;
+        scroll_ = 0;
+        redrawLocked();
+        return true;
+      }
+      if (key == "_menu") {  // the gear: LeviLauncher's mod menu, where the rest of BE-Matica's settings are
+        mm::requestOpenMenu();
+        return true;
+      }
+      if (key == "_collapse") {
+        collapsed_ = !collapsed_;
+        redrawLocked();
+        return true;
+      }
+      if (key.empty() && tab_ == Tab::Blocks && subFor_.empty() && e.y > listTop_ && e.y < listBottom_) {
+        const auto idx = static_cast<size_t>((e.y - listTop_ + scroll_) / itemH_);
+        if (idx < rows_.size()) {
+          const auto &name = materials_[rows_[idx]].name;
+          sessionLog().write('I', "Panel toggle material " + name);
+          if (!done_.erase(name)) done_.insert(name);
+          redrawLocked();
+        }
       }
     }
   }
@@ -394,9 +497,25 @@ void card(std::vector<mm::DrawCommand> &cmds, float x, float y, float w, float h
   roundRect(cmds, x + e, y + e, w - 2 * e, h - 2 * e, r - e, fill);
 }
 
+// The pixel font sheet only covers ASCII plus a handful of mapped symbols; accented Latin and CJK fall back to the
+// launcher's native UTF-8 text renderer so Spanish, Portuguese and Simplified Chinese never turn into '?'.
+bool canUseSkinFont(std::string_view s) {
+  for (size_t i = 0; i < s.size();) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    const int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+    uint32_t cp = n == 1 ? c : c & (0xFF >> (n + 1));
+    for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    i += n;
+    const bool ok = (cp >= 0x20 && cp <= 0x7E) || cp == 0xB0 || cp == 0x2013 || cp == 0x2014 || cp == 0x2026 ||
+                    cp == 0x2192 || cp == 0x2713;
+    if (!ok) return false;
+  }
+  return true;
+}
+
 // `y` is the top of a line `size` tall; the launcher places text by its baseline, so it is moved down to it.
 void text(std::vector<mm::DrawCommand> &cmds, float x, float y, float size, uint32_t color, std::string s) {
-  if (skin::available()) {
+  if (skin::available() && canUseSkinFont(s)) {
     const int scale = skin::textScale(size);
     return skin::drawText(cmds, x, y + (size - skin::lineHeight(scale)) / 2, scale, color, s, color != kInk && color != kInkGreen);
   }
@@ -406,21 +525,32 @@ void text(std::vector<mm::DrawCommand> &cmds, float x, float y, float size, uint
   cmds.push_back(std::move(cmd));
 }
 
-// Rough width of a label; multi-byte UTF-8 characters count once.
+// Rough width of a label; multi-byte UTF-8 characters count once (full-width CJK = 1.0 em).
 // The launcher's font is proportional, so labels are centred with rough per-character advances (in ems,
 // measured from on-screen labels).
 float textWidth(const std::string &s, float font) {
-  if (skin::available()) return skin::textWidth(s, skin::textScale(font));
+  if (skin::available() && canUseSkinFont(s)) return skin::textWidth(s, skin::textScale(font));
   float em = 0;
-  for (unsigned char c : s) {
-    if ((c & 0xC0) == 0x80) continue;  // UTF-8 continuation byte
-    if (std::strchr("ijl|.,:;!'", c)) em += 0.25f;
-    else if (c == ' ') em += 0.25f;
-    else if (std::strchr("ftrI", c)) em += 0.34f;
-    else if (std::strchr("mwMW", c)) em += 0.85f;
-    else if (c >= 'A' && c <= 'Z') em += 0.65f;
-    else if (c >= 0x80) em += 0.4f;  // the symbols used here (degree sign, arrows) are narrow
-    else em += 0.53f;
+  for (size_t i = 0; i < s.size();) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    const int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+    uint32_t cp = n == 1 ? c : c & (0xFF >> (n + 1));
+    for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    i += n;
+    if (cp < 0x80) {
+      if (std::strchr("ijl|.,:;!'", static_cast<char>(cp))) em += 0.25f;
+      else if (cp == ' ') em += 0.25f;
+      else if (std::strchr("ftrI", static_cast<char>(cp))) em += 0.34f;
+      else if (std::strchr("mwMW", static_cast<char>(cp))) em += 0.85f;
+      else if (cp >= 'A' && cp <= 'Z') em += 0.65f;
+      else em += 0.53f;
+    } else if (cp >= 0x2E80) {
+      em += 1.0f;
+    } else if (cp >= 0x00C0 && cp <= 0x024F) {
+      em += 0.55f;
+    } else {
+      em += 0.4f;  // the symbols used here (degree sign, arrows) are narrow
+    }
   }
   return font * em;
 }
@@ -472,13 +602,26 @@ void MaterialsPanel::redrawLocked() {
     const uint32_t ink = light ? kInk : sk ? kSkinDim : kDim, inkText = light ? kInk : kText,
                    inkOn = light ? kInkGreen : sk ? kSkinAccent : kAccent;  // on the panel
     const uint32_t iconOn = sk && !light ? kText : accent;  // green on Ore UI's green active button would vanish
-    const float font = sh * 0.032f, pad = font * 0.5f, ctrlH = font * 2.3f;
+    const float baseFont = sh * 0.032f;
+    const float font = baseFont * panelScale_, pad = font * 0.5f, ctrlH = font * 2.3f;
     row_ = font * 1.55f;
     headerH_ = font * 2.4f;
     w_ = std::min(sw * 0.94f, font * (sk ? 22 : 17));  // the pixel font is wider; never exceed the screen
-    if (px_ < 0 || !userMovedPanel_) px_ = sw * 0.21f, py_ = sh * 0.12f;  // right of the launcher's own buttons at the top left
+    if (dragged_ && movingPanel_) {
+      // Keep px_/py_ as updated by the active drag gesture.
+    } else if (!userMovedPanel_ || panelNormX_ < 0.0f || panelNormY_ < 0.0f) {
+      px_ = sw * 0.21f;
+      py_ = sh * 0.12f;  // right of the launcher's own buttons at the top left
+    } else {
+      px_ = panelNormX_ * sw;
+      py_ = panelNormY_ * sh;
+    }
     px_ = std::clamp(px_, 0.0f, std::max(0.0f, sw - w_));
     py_ = std::clamp(py_, 0.0f, std::max(0.0f, sh - headerH_));
+    if (dragged_ && movingPanel_ && sw > 0.0f && sh > 0.0f) {
+      panelNormX_ = px_ / sw;
+      panelNormY_ = py_ / sh;
+    }
     x_ = px_, y_ = py_;
     const float radius = font * 0.45f, edge = std::max(1.0f, std::round(font * 0.06f));
 
@@ -501,7 +644,8 @@ void MaterialsPanel::redrawLocked() {
       if (tab_ == Tab::Move) {
         // D-pad moves along the player's view (up = forward, left = their left); the column on the right moves along Y.
         const float gap = pad * 0.5f;
-        const float wantC = std::max(ctrlH * 1.15f, textWidth("Here", font) + pad * 1.6f);
+        const std::string hereLabel = i18n::tr("Here");
+        const float wantC = std::max(ctrlH * 1.15f, textWidth(hereLabel, font) + pad * 1.6f);
         const float c = std::min(wantC, (w_ - pad * 2 - gap * 2 - pad * 1.5f) / 4);
         const float split = std::min(pad * 4, std::max(pad * 1.5f, w_ - pad * 2 - c * 4 - gap * 2));
         const float dx = x_ + (w_ - (c * 4 + gap * 2 + split)) / 2;
@@ -511,7 +655,7 @@ void MaterialsPanel::redrawLocked() {
         };
         arrow(dx + c + gap, yy, Icon::ArrowUp, "forward");
         arrow(dx, yy + c + gap, Icon::ArrowLeft, "left");
-        button(dx + c + gap, yy + c + gap, c, c, "Here", "move", "", false);  // brings the hologram to the player
+        button(dx + c + gap, yy + c + gap, c, c, hereLabel, "move", "", false);  // brings the hologram to the player
         arrow(dx + (c + gap) * 2, yy + c + gap, Icon::ArrowRight, "right");
         arrow(dx + c + gap, yy + (c + gap) * 2, Icon::ArrowDown, "back");
         const float yx = dx + (c + gap) * 2 + c + split;
@@ -522,42 +666,85 @@ void MaterialsPanel::redrawLocked() {
         text(cmds, yx + (c - textWidth("Y", font)) / 2, ly + (c - font) / 2, font, kText, "Y");
         arrow(yx, yy + (c + gap) * 2, Icon::ArrowDown, "down");
         yy += (c + gap) * 3 + pad;
-        button(x_ + pad, yy, half, ctrlH, "Rotate +90°", "rotate", "", false);
-        button(x_ + pad * 2 + half, yy, half, ctrlH, "Mirror", "mirror", "", mirror_);
+        button(x_ + pad, yy, half, ctrlH, i18n::tr("Rotate +90\xC2\xB0"), "rotate", "", false);
+        button(x_ + pad * 2 + half, yy, half, ctrlH, i18n::tr("Mirror"), "mirror", "", mirror_);
         yy += ctrlH + pad * 2;
 
         const float unit = (w_ - pad * 5) / 6;  // arrow, label (3 units), arrow, All
-        const std::string layerText = layerCount_ == 0 ? "No layers"
-                                      : single_ ? "Layer " + std::to_string(layer_ + 1) + "/" + std::to_string(layerCount_)
-                                                : "All " + std::to_string(layerCount_) + " layers";
+        const std::string totalStr = std::to_string(layerCount_), curStr = std::to_string(layer_ + 1);
+        std::string layerText;
+        if (layerCount_ == 0) {
+          layerText = i18n::tr("No layers");
+        } else if (range_ == View::Layers::All) {
+          layerText = sliceBy_ == View::SliceBy::X          ? "All " + totalStr + " X"
+                      : sliceBy_ == View::SliceBy::Z        ? "All " + totalStr + " Z"
+                      : sliceBy_ == View::SliceBy::Material ? "All " + totalStr + " mats"
+                                                            : i18n::fmt("All {0} layers", totalStr);
+        } else if (sliceBy_ == View::SliceBy::Material) {
+          const std::string mat = sliceMaterial_.empty() ? "Mat" : displayName(sliceMaterial_);
+          layerText = range_ == View::Layers::UpTo   ? "1-" + curStr + "/" + totalStr + " " + mat
+                      : range_ == View::Layers::From ? curStr + "-" + totalStr + " " + mat
+                                                     : curStr + "/" + totalStr + " " + mat;
+        } else {
+          const char *ax = sliceBy_ == View::SliceBy::X ? "X" : sliceBy_ == View::SliceBy::Z ? "Z" : "Y";
+          layerText = range_ == View::Layers::UpTo
+                          ? std::string(ax) + " 1-" + curStr + "/" + totalStr
+                          : range_ == View::Layers::From
+                                ? std::string(ax) + " " + curStr + "-" + totalStr + "/" + totalStr
+                                : sliceBy_ == View::SliceBy::Y ? i18n::fmt("Layer {0}/{1}", curStr, totalStr)
+                                      : std::string(ax) + " " + curStr + "/" + totalStr;
+        }
+        const std::string fittedLayer = fitText(layerText, font, std::max(0.0f, unit * 3));
         button(x_ + pad, yy, unit, ctrlH, "<", "layer_down", "", false);
-        text(cmds, x_ + pad * 2 + unit + (unit * 3 - textWidth(layerText, font)) / 2, yy + (ctrlH - font) / 2, font,
-             inkText, layerText);
+        text(cmds, x_ + pad * 2 + unit + (unit * 3 - textWidth(fittedLayer, font)) / 2, yy + (ctrlH - font) / 2, font,
+             inkText, fittedLayer);
         button(x_ + pad * 3 + unit * 4, yy, unit, ctrlH, ">", "layer_up", "", false);
-        button(x_ + pad * 4 + unit * 5, yy, unit, ctrlH, "All", "layers", "all", !single_);
-        yy += ctrlH + pad * 2;
+        button(x_ + pad * 4 + unit * 5, yy, unit, ctrlH, i18n::tr("All"), "layers", "all", !single_);
+        yy += ctrlH + pad * 0.8f;
 
-        button(x_ + pad, yy, half, ctrlH, "Hologram", "hologram", hologram_ ? "0" : "1", hologram_);
-        button(x_ + pad * 2 + half, yy, half, ctrlH, "Easy Place", "easyplace", easyPlace_ ? "0" : "1", easyPlace_);
+        const float modeH = ctrlH * 0.85f;
+        const char *byLabel = sliceBy_ == View::SliceBy::X          ? "By: X"
+                              : sliceBy_ == View::SliceBy::Z        ? "By: Z"
+                              : sliceBy_ == View::SliceBy::Material ? "By: Mat"
+                                                                    : "By: Y";
+        const char *byNext = sliceBy_ == View::SliceBy::Y          ? "x"
+                             : sliceBy_ == View::SliceBy::X        ? "z"
+                             : sliceBy_ == View::SliceBy::Z        ? "material"
+                                                                   : "y";
+        const char *rangeLabel = range_ == View::Layers::Single ? "Show: One"
+                                 : range_ == View::Layers::UpTo ? "Show: Up to"
+                                 : range_ == View::Layers::From ? "Show: From"
+                                                                : "Show: All";
+        const char *rangeNext = range_ == View::Layers::All      ? "single"
+                                : range_ == View::Layers::Single ? "upto"
+                                : range_ == View::Layers::UpTo   ? "from"
+                                                                 : "all";
+        button(x_ + pad, yy, half, modeH, byLabel, "slice_by", byNext, sliceBy_ != View::SliceBy::Y);
+        button(x_ + pad * 2 + half, yy, half, modeH, rangeLabel, "layers", rangeNext, range_ != View::Layers::All);
+        yy += modeH + pad * 1.5f;
+
+        button(x_ + pad, yy, half, ctrlH, i18n::tr("Hologram"), "hologram", hologram_ ? "0" : "1", hologram_);
+        button(x_ + pad * 2 + half, yy, half, ctrlH, i18n::tr("Easy Place"), "easyplace", easyPlace_ ? "0" : "1", easyPlace_);
         yy += ctrlH + pad * 2;
 
         // Build verifier lines: label left, count right, in the marker's colour.
         struct Line {
           bool show;
+          bool isProgress;
           const char *label;
           size_t n;
           uint32_t color;
         };
         const bool vOn = lines_.on && verifyTotal_ > 0;
-        const Line verifyLines[] = {{vOn && lines_.progressLine, "Progress", counts_.correct, inkOn},
-                                    {vOn && lines_.wrongBlock, "Wrong block", counts_.wrongType, light ? 0xFFAA0000 : 0xFFFF6B6B},
-                                    {vOn && lines_.wrongOrientation, "Wrong orientation", counts_.wrongState, light ? 0xFF806000 : 0xFFFFE066},
-                                    {vOn && lines_.extra, "Extra", counts_.extra, light ? 0xFF8A008A : 0xFFFF66E6}};
+        const Line verifyLines[] = {{vOn && lines_.progressLine, true, i18n::tr("Progress"), counts_.correct, inkOn},
+                                    {vOn && lines_.wrongBlock, false, i18n::tr("Wrong block"), counts_.wrongType, light ? 0xFFAA0000 : 0xFFFF6B6B},
+                                    {vOn && lines_.wrongOrientation, false, i18n::tr("Wrong orientation"), counts_.wrongState, light ? 0xFF806000 : 0xFFFFE066},
+                                    {vOn && lines_.extra, false, i18n::tr("Extra"), counts_.extra, light ? 0xFF8A008A : 0xFFFF66E6}};
         for (const Line &l : verifyLines) {
           if (!l.show) continue;
-          const std::string value = l.label[0] == 'P' ? std::to_string(l.n) + " / " + std::to_string(verifyTotal_) : std::to_string(l.n);
-          text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, l.n || l.label[0] == 'P' ? l.color : ink, l.label);
-          text(cmds, x_ + w_ - pad * 2 - textWidth(value, font), yy + (row_ - font) / 2, font, l.n || l.label[0] == 'P' ? l.color : ink, value);
+          const std::string value = l.isProgress ? std::to_string(l.n) + " / " + std::to_string(verifyTotal_) : std::to_string(l.n);
+          text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, l.n || l.isProgress ? l.color : ink, l.label);
+          text(cmds, x_ + w_ - pad * 2 - textWidth(value, font), yy + (row_ - font) / 2, font, l.n || l.isProgress ? l.color : ink, value);
           yy += row_;
         }
       } else if (!subFor_.empty()) {
@@ -567,13 +754,13 @@ void MaterialsPanel::redrawLocked() {
         for (const auto &m : materials_)
           if (m.name == subFor_) count = m.count, substituted = !m.was.empty();
         text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, ink,
-             fitText("Replace " + displayName(subFor_) + " (" + std::to_string(count) + ")", font, w_ - pad * 4));
+             fitText(i18n::fmt("Replace {0} ({1})", displayName(subFor_), std::to_string(count)), font, w_ - pad * 4));
         yy += row_ + pad;
         const float boxX = x_ + pad, boxW = w_ - pad * 2;
         if (!skinBox(cmds, skin::Box::Well, boxX, yy, boxW, ctrlH, font))
           card(cmds, boxX, yy, boxW, ctrlH, radius, edge, kWell, typing_ ? kAccent : kBorder);
         controls_.push_back({boxX, yy, boxW, ctrlH, "_search", ""});
-        const std::string shown = search_.empty() && !typing_ ? "Search blocks..." : search_ + (typing_ ? "_" : "");
+        const std::string shown = search_.empty() && !typing_ ? std::string(i18n::tr("Search blocks...")) : search_ + (typing_ ? "_" : "");
         text(cmds, boxX + font * 0.6f, yy + (ctrlH - font) / 2, font, search_.empty() && !typing_ ? dim : kText,
              fitText(shown, font, std::max(0.0f, boxW - font * 1.2f)));
         yy += ctrlH + pad;
@@ -584,7 +771,7 @@ void MaterialsPanel::redrawLocked() {
           roundRect(cmds, wellX, listTop_, wellW, listBottom_ - listTop_, radius, kWell);
         if (results_.empty()) {
           text(cmds, wellX + font * 0.5f, listTop_ + (row_ - font) / 2, font, dim,
-               search_.empty() ? "Type a block name" : "No block matches");
+               fitText(search_.empty() ? i18n::tr("Type a block name") : i18n::tr("No block matches"), font, wellW - font));
         }
         const float contentH = row_ * results_.size();
         const float maxScroll = std::max(0.0f, contentH - (listBottom_ - listTop_));
@@ -600,22 +787,22 @@ void MaterialsPanel::redrawLocked() {
         const int n = substituted ? 3 : 2;
         const float bw = (w_ - pad * (n + 1)) / n;
         float bx = x_ + pad;
-        button(bx, yy, bw, ctrlH, "Held block", "_held", "", false);
+        button(bx, yy, bw, ctrlH, i18n::tr("Held block"), "_held", "", false);
         bx += bw + pad;
         if (substituted) {
-          button(bx, yy, bw, ctrlH, "Undo", "_undo", "", false);
+          button(bx, yy, bw, ctrlH, i18n::tr("Undo"), "_undo", "", false);
           bx += bw + pad;
         }
-        button(bx, yy, bw, ctrlH, "Back", "_back", "", false);
+        button(bx, yy, bw, ctrlH, i18n::tr("Back"), "_back", "", false);
         yy += ctrlH + pad;
       } else {
-        const std::string title = title_.empty() ? "No structure loaded"
+        const std::string title = title_.empty() ? std::string(i18n::tr("No structure loaded"))
                                                  : title_ + "   " + std::to_string(done_.size()) + "/" +
                                                        std::to_string(materials_.size());
         text(cmds, x_ + pad * 2, yy + (row_ - font) / 2, font, ink, fitText(title, font, std::max(0.0f, w_ - pad * 4)));
         yy += row_ + pad;
-        button(x_ + pad, yy, half, ctrlH, "Hide done", "_hidedone", "", hideDone_);
-        button(x_ + pad * 2 + half, yy, half, ctrlH, scopeVisible_ ? "Shown layers" : "Whole build", "scope",
+        button(x_ + pad, yy, half, ctrlH, i18n::tr("Hide done"), "_hidedone", "", hideDone_);
+        button(x_ + pad * 2 + half, yy, half, ctrlH, scopeVisible_ ? i18n::tr("Shown layers") : i18n::tr("Whole build"), "scope",
                scopeVisible_ ? "all" : "visible", scopeVisible_);
         yy += ctrlH + pad;
         rows_.clear();
@@ -682,13 +869,13 @@ void MaterialsPanel::redrawLocked() {
           // Third line: what is still to place, and what the inventory holds against it.
           const Material &m = materials_[k];
           const float ly = cy + line;
-          std::string missing = m.missing ? "Missing " + std::to_string(m.missing) : "Done";
-          std::string have = m.haveKnown ? "Have " + std::to_string(m.have) : "Have ?";
+          std::string missing = m.missing ? i18n::fmt("Missing {0}", std::to_string(m.missing)) : std::string(i18n::tr("Done"));
+          std::string have = m.haveKnown ? i18n::fmt("Have {0}", std::to_string(m.have)) : std::string(i18n::tr("Have ?"));
           float gapMH = font;
           if (textWidth(missing, font) + gapMH + textWidth(have, font) > rowMaxW) {
             gapMH = font * 0.5f;
             if (m.missing && textWidth(missing, font) + gapMH + textWidth(have, font) > rowMaxW)
-              missing = "Miss " + std::to_string(m.missing);
+              missing = i18n::fmt("Miss {0}", std::to_string(m.missing));
           }
           const float missW = textWidth(missing, font);
           text(cmds, nameX, ly, font, m.missing ? countColor : accent, fitText(missing, font, rowMaxW));
@@ -700,7 +887,8 @@ void MaterialsPanel::redrawLocked() {
           controls_.push_back({dotsX, ry, dotsW, itemH_, "_sub", materials_[k].name});
         }
         if (rows_.empty())
-          text(cmds, nameX, listTop_ + (row_ - font) / 2, font, dim, materials_.empty() ? "No structure loaded" : "Everything is built");
+          text(cmds, nameX, listTop_ + (row_ - font) / 2, font, dim,
+               fitText(materials_.empty() ? i18n::tr("No structure loaded") : i18n::tr("Everything is built"), font, wellW - font));
         if (maxScroll > 0) {
           const float trackH = listBottom_ - listTop_, barH = std::max(row_, trackH * trackH / contentH);
           roundRect(cmds, wellX + wellW - font * 0.45f, listTop_ + (trackH - barH) * (scroll_ / maxScroll), font * 0.3f,
@@ -719,13 +907,15 @@ void MaterialsPanel::redrawLocked() {
     // Header: progress, then lock, Blocks / Move tabs and collapse at the right, over a divider.
     if (!collapsed_) rect(cmds, x_ + edge, y_ + headerH_, w_ - 2 * edge, edge, sk ? 0xFF8B8B8B : kBorder);
     const std::string progress =
-        total_ == 0 ? "--" : std::to_string(static_cast<int>(built_ * 100 / total_)) + "% built";
-    const float dot = std::max(2.0f, std::round(font * 0.14f));  // 2x3 grip dots: the header drags the panel
-    for (int c = 0; c < 2; ++c)
-      for (int r = -1; r <= 1; ++r)
-        rect(cmds, x_ + pad * 1.5f + c * dot * 2.5f, y_ + headerH_ / 2 + r * dot * 2.5f - dot / 2, dot, dot, ink);
+        total_ == 0 ? "--" : i18n::fmt("{0}% built", std::to_string(static_cast<int>(built_ * 100 / total_)));
+    const float dot = std::max(2.0f, std::round(font * 0.14f));  // 2x3 grip dots: hidden while HUD layout is locked
+    if (!hudLocked_) {
+      for (int c = 0; c < 2; ++c)
+        for (int r = -1; r <= 1; ++r)
+          rect(cmds, x_ + pad * 1.5f + c * dot * 2.5f, y_ + headerH_ / 2 + r * dot * 2.5f - dot / 2, dot, dot, ink);
+    }
     const float s = headerH_ - pad * 2;
-    const float progressX = x_ + pad * 2.5f + dot * 4;
+    const float progressX = hudLocked_ ? x_ + pad * 1.5f : x_ + pad * 2.5f + dot * 4;
     const float gearX = x_ + w_ - pad - s - (s + pad) * 4;
     text(cmds, progressX, y_ + (headerH_ - font) / 2, font, total_ ? inkOn : ink,
          fitText(progress, font, std::max(0.0f, gearX - progressX - pad)));
@@ -751,10 +941,23 @@ void MaterialsPanel::redrawLocked() {
     }
 
     // The cube button, drawn last so it stays on top.
-    bs_ = std::round(headerH_ * 1.05f);
-    if (bx_ < 0 || !userMovedButton_) bx_ = px_ - bs_ - pad * 2, by_ = py_;
+    const float baseHeaderH = baseFont * 2.4f;
+    bs_ = std::clamp(std::round(baseHeaderH * 1.05f * badgeScale_), 24.0f, std::min(sw, sh) * 0.45f);
+    if (dragged_ && movingButton_) {
+      // Keep bx_/by_ as updated by the active drag gesture.
+    } else if (!userMovedButton_ || badgeNormX_ < 0.0f || badgeNormY_ < 0.0f) {
+      bx_ = px_ - bs_ - pad * 2;
+      by_ = py_;
+    } else {
+      bx_ = badgeNormX_ * sw;
+      by_ = badgeNormY_ * sh;
+    }
     bx_ = std::clamp(bx_, 0.0f, std::max(0.0f, sw - bs_));
     by_ = std::clamp(by_, 0.0f, std::max(0.0f, sh - bs_));
+    if (dragged_ && movingButton_ && sw > 0.0f && sh > 0.0f) {
+      badgeNormX_ = bx_ / sw;
+      badgeNormY_ = by_ / sh;
+    }
     // A smooth circle: slightly see-through charcoal, mint ring and cube while the panel is open.
     const std::string badge = icons::badge(Icon::Box, static_cast<int>(bs_), 0xE618191C, open_ ? kAccent : kBorder,
                                            open_ ? kAccent : kText);

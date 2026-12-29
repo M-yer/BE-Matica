@@ -1,6 +1,7 @@
 #include "atlas.hpp"
 
 #include "image.hpp"
+#include "block_entity.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -21,7 +22,7 @@ constexpr int kAtlasWidth = 1024;
 constexpr int kMaxAtlasHeight = 4096;
 constexpr int kPad = 1;  // edge pixels repeated around each tile so filtering and mip levels do not bleed neighbours
 constexpr uint32_t kCacheMagic = 0x54414D42;  // "BMAT"
-constexpr uint32_t kCacheFormat = 3;  // 3: pack layers + __brarchive bundles (1.26 games)
+constexpr uint32_t kCacheFormat = 4;          // Includes item icons, entity skins and pack geometry.
 
 constexpr uint32_t kGrass = 0x79C05A, kFoliage = 0x79C05A, kSpruce = 0x619961, kBirch = 0x80A755, kWater = 0x44AFF5;
 
@@ -155,15 +156,16 @@ public:
   explicit Builder(const ResourcePack &pack) : pack_(pack) {}
 
   // Index into images_ for this texture, decoded, first-framed and tinted (shared between keys that use it).
-  int image(const Variant &v) {
-    const std::string cacheKey = v.path + "|" + std::to_string(v.color);
+  int image(const Variant &v, bool optional = false, bool sheet = false) {
+    const std::string cacheKey = v.path + "|" + std::to_string(v.color) + (sheet ? "|sheet" : "");
     if (const auto it = byKey_.find(cacheKey); it != byKey_.end()) return it->second;
     Image img;
     if (!load(v.path, img)) {
+      if (optional) return -1;
       if (missing_++ < 3) missingNames_ += (missingNames_.empty() ? "" : ", ") + v.path;
       img = missingImage();
     } else {
-      if (img.h > img.w && img.h % img.w == 0) {  // flipbook strip: first frame only
+      if (!sheet && img.h > img.w && img.h % img.w == 0) { // flipbook strip: first frame only
         img.h = img.w;
         img.rgba.resize(static_cast<size_t>(img.w) * img.h * 4);
       }
@@ -243,6 +245,109 @@ private:
   int missing_ = 0;
   std::string missingNames_;  // the first few, for the log
 };
+
+bool validCube(const GeometryCube &c) {
+  const auto bounded = [](float v) { return std::isfinite(v) && std::abs(v) <= 4096; };
+  auto valid = [&](const auto &values) { return std::all_of(values.begin(), values.end(), bounded); };
+  return valid(c.origin) && valid(c.size) && valid(c.rotation) && valid(c.pivot) && valid(c.uv) && bounded(c.inflate) &&
+         (c.mirror == 0 || c.mirror == 1);
+}
+
+// Read only the bones used by a placed block. Animated entities may share this geometry.
+void readGeometry(const ResourcePack &pack, const char *file, TextureAtlas &atlas) {
+  std::vector<uint8_t> raw;
+  std::string error;
+  if (!pack.read(file, raw, error)) return;
+  auto doc = parseLoose(raw);
+  auto model = [&](std::string id, const Json &geo) {
+    if (!geo.is_object() || !geo.contains("bones")) return;
+    if (id.starts_with("geometry.shulker")) id = "geometry.shulker";
+    if (id != "geometry.bed" && id != "geometry.shulker" && id != "geometry.player_head" && id != "geometry.mob_head" &&
+        id != "geometry.dragon_head" && id != "geometry.piglin")
+      return;
+    std::vector<GeometryCube> dst;
+    for (const auto &bone : geo.at("bones")) {
+      const auto name = bone.value("name", std::string());
+      if (id == "geometry.piglin" && name != "head" && bone.value("parent", std::string()) != "head") continue;
+      if (id == "geometry.shulker" && name == "head") continue;
+      if (!bone.contains("cubes")) continue;
+      for (const auto &cube : bone.at("cubes")) {
+        GeometryCube c;
+        c.origin = cube.at("origin").get<decltype(c.origin)>();
+        c.size = cube.at("size").get<decltype(c.size)>();
+        c.uv = cube.at("uv").get<decltype(c.uv)>();
+        c.rotation = bone.value("rotation", c.rotation);
+        c.pivot = bone.value("pivot", c.pivot);
+        c.inflate = cube.value("inflate", 0.f);
+        c.mirror = cube.value("mirror", bone.value("mirror", false));
+        if (validCube(c)) dst.push_back(c);
+      }
+    }
+    if (!dst.empty()) atlas.geometry[id] = std::move(dst);
+  };
+  if (doc.is_object()) {
+    try {
+      if (doc.contains("minecraft:geometry"))
+        for (const auto &g : doc["minecraft:geometry"])
+          model(g.at("description").at("identifier").get<std::string>(), g);
+      else
+        for (const auto &[id, g] : doc.items())
+          model(id, g);
+    } catch (const Json::exception &) { /* Other model families remain available. */
+    }
+  }
+}
+
+void addEntityTextures(const ResourcePack &pack, Builder &builder, std::map<std::string, std::vector<int>> &keys) {
+  auto add = [&](const std::string &path) {
+    int i = builder.image({path}, true, true);
+    if (i >= 0) keys[path] = {i};
+  };
+  const std::string entity = "textures/entity/";
+  for (auto dye : dyeNames) {
+    add(entity + "bed/" + dye);
+    add(entity + "shulker/shulker_" + dye);
+  }
+  add(entity + "shulker/shulker_undyed");
+  for (auto skin :
+       {"normal", "double_normal", "ender", "trapped", "trapped_double", "copper_default", "copper_exposed", "copper_weathered",
+        "copper_oxidized", "copper_default_double", "copper_exposed_double", "copper_weathered_double", "copper_oxidized_double"})
+    add(entity + "chest/" + skin);
+  for (auto skin : {"skulls/skeleton", "skulls/wither_skeleton", "skulls/zombie", "skulls/creeper", "steve", "dragon/dragon",
+                    "piglin/piglin", "sign"})
+    add(entity + skin);
+  for (std::string wood : {"oak", "acacia", "birch", "spruce", "jungle", "dark_oak", "mangrove", "cherry", "pale_oak", "bamboo",
+                           "warped", "crimson", "poplar"}) {
+    add(entity + wood + "_hanging_sign");
+    add(entity + wood + "_sign");
+    add(entity + "sign_" + (wood == "dark_oak" ? "darkoak" : wood));
+  }
+  add("textures/blocks/itemframe_background");
+  add("textures/blocks/glow_item_frame");
+  for (const auto &raw : pack.readLayers("textures/item_texture.json")) {
+    const auto layer = parseLoose(raw);
+    if (!layer.is_object() || !layer.contains("texture_data")) continue;
+    for (const auto &[id, def] : layer.at("texture_data").items()) {
+      if (!def.is_object() || !def.contains("textures")) continue;
+      std::vector<Variant> variants;
+      const auto &t = def.at("textures");
+      if (t.is_array())
+        for (const auto &v : t)
+          parseVariant(v, variants);
+      else
+        parseVariant(t, variants);
+      std::vector<int> images;
+      for (const auto &v : variants) {
+        const int i = builder.image(v, true);
+        if (i >= 0) {
+          images.push_back(i);
+          keys["item/" + baseName(v.path)] = {i};
+        }
+      }
+      if (!images.empty()) keys["item/" + id] = std::move(images);
+    }
+  }
+}
 
 // Little-endian cache writer / reader.
 struct Out {
@@ -453,6 +558,9 @@ bool buildAtlas(const ResourcePack &pack, const std::string &stamp, TextureAtlas
     error = "terrain_texture.json lists no textures";
     return false;
   }
+  addEntityTextures(pack, builder, keyImages);
+  for (auto file : {"models/mobs.json", "models/entity/shulker.geo.json", "models/entity/piglin.geo.json"})
+    readGeometry(pack, file, out);
   if (!builder.pack(out, error)) return false;
   for (const auto &[key, images] : keyImages)
     for (int i : images) out.tiles[key].push_back(builder.tile(i));
@@ -489,6 +597,11 @@ bool saveAtlas(const TextureAtlas &a, const std::string &path) {
     o.str(name);
     for (const auto &s : m.faces) o.str(s);
     for (const auto &s : m.carried) o.str(s);
+  }
+  o.u32(static_cast<uint32_t>(a.geometry.size()));
+  for (const auto &[id, cubes] : a.geometry) {
+    o.str(id), o.u32(static_cast<uint32_t>(cubes.size()));
+    std::fwrite(cubes.data(), sizeof(GeometryCube), cubes.size(), f);
   }
   const bool ok = std::fflush(f) == 0 && !std::ferror(f);
   std::fclose(f);
@@ -536,6 +649,19 @@ bool loadAtlas(const std::string &path, const std::string &stamp, TextureAtlas &
       for (auto &s : m.carried) s = in.str();
       ok = in.ok;
       a.blocks.emplace(std::move(name), std::move(m));
+    }
+  }
+  if (ok) {
+    const auto models = in.u32();
+    ok = in.ok && models <= 64;
+    for (uint32_t i = 0; ok && i < models; ++i) {
+      const auto id = in.str();
+      const auto count = in.u32();
+      ok = in.ok && count <= 256;
+      if (!ok) break;
+      auto &cubes = a.geometry[id];
+      cubes.resize(count);
+      ok = std::fread(cubes.data(), sizeof(GeometryCube), count, f) == count && std::all_of(cubes.begin(), cubes.end(), validCube);
     }
   }
   std::fclose(f);

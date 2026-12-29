@@ -274,6 +274,8 @@ void testCache() {
   CHECK(loadAtlas(path, gAtlas->stamp, back));
   CHECK(back.width == gAtlas->width && back.height == gAtlas->height && back.rgba == gAtlas->rgba);
   CHECK(back.tiles.size() == gAtlas->tiles.size() && back.blocks.size() == gAtlas->blocks.size());
+  CHECK(back.geometry.size() == gAtlas->geometry.size());
+  CHECK(back.geometry.at("geometry.bed").at(0).size == gAtlas->geometry.at("geometry.bed").at(0).size);
   CHECK(same(back.tiles.at("barrel_top").at(1), tileOf("barrel_top", 1)));
   CHECK(back.blocks.at("furnace").faces == gAtlas->blocks.at("furnace").faces);
   TextureAtlas other;

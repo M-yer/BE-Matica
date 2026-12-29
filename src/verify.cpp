@@ -110,7 +110,7 @@ Cell classify(bool wantsBlock, bool worldClear, bool sameType, bool sameState) {
 }
 
 void Scanner::count(Cell c, int delta) {
-  size_t *n = c == Cell::Missing ? &counts_.missing : c == Cell::Correct ? &counts_.correct
+  size_t *n = c == Cell::Missing || c == Cell::NeedsWater ? &counts_.missing : c == Cell::Correct ? &counts_.correct
               : c == Cell::WrongType ? &counts_.wrongType : c == Cell::WrongState ? &counts_.wrongState
               : c == Cell::Extra ? &counts_.extra : nullptr;
   if (n) *n += delta;

@@ -1,11 +1,14 @@
 #include "mesh.hpp"
+#include "entity_model.hpp"
 
 #include "texresolve.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <map>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -185,8 +188,165 @@ std::array<int, 3> viewSize(const Structure &s, const View &v) {
   return v.rotation % 2 ? std::array<int, 3>{s.size[2], s.size[1], s.size[0]} : s.size;
 }
 
+std::vector<std::string> sliceMaterials(const Structure &s) {
+  const size_t palSize = s.palette.size();
+  std::vector<size_t> perEntry(palSize);
+  for (const auto &layer : s.layers)
+    for (int32_t idx : layer)
+      if (idx >= 0 && static_cast<size_t>(idx) < palSize) ++perEntry[idx];
+  std::map<std::string, size_t> byName;
+  for (size_t k = 0; k < palSize; ++k) {
+    if (!perEntry[k]) continue;
+    const std::string_view bare = bareBlockName(s.palette[k].name);
+    if (bare == "air" || bare == "structure_void" || isPistonArm(s.palette[k].name)) continue;
+    byName[std::string(bare)] += perEntry[k];
+  }
+  std::vector<std::pair<std::string, size_t>> items(byName.begin(), byName.end());
+  std::sort(items.begin(), items.end(), [](const auto &a, const auto &b) {
+    return a.second != b.second ? a.second > b.second : a.first < b.first;
+  });
+  std::vector<std::string> out;
+  out.reserve(items.size());
+  for (auto &it : items) out.push_back(std::move(it.first));
+  return out;
+}
+
+int sliceCount(const Structure &s, const View &v) {
+  switch (v.sliceBy) {
+  case View::SliceBy::X: return viewSize(s, v)[0];
+  case View::SliceBy::Z: return viewSize(s, v)[2];
+  case View::SliceBy::Material: return static_cast<int>(sliceMaterials(s).size());
+  default: return s.size[1];
+  }
+}
+
+SliceBounds sliceBounds(const Structure &s, const View &view) {
+  SliceBounds b{0, s.size[0] - 1, 0, s.size[1] - 1, 0, s.size[2] - 1};
+  if (b.empty() || view.layers == View::Layers::All || view.sliceBy == View::SliceBy::Material) return b;
+  const auto size = viewSize(s, view);
+  const int axis = view.sliceBy == View::SliceBy::X ? 0 : view.sliceBy == View::SliceBy::Z ? 2 : 1;
+  int lo = 0, hi = size[axis] - 1;
+  switch (view.layers) {
+  case View::Layers::Single: lo = hi = view.layer; break;
+  case View::Layers::UpTo: hi = view.layer; break;
+  case View::Layers::From: lo = view.layer; break;
+  default: break;
+  }
+  lo = std::max(0, lo);
+  hi = std::min(size[axis] - 1, hi);
+  if (lo > hi) return {0, -1, 0, -1, 0, -1};
+  if (axis == 1) {
+    b.y0 = lo;
+    b.y1 = hi;
+    return b;
+  }
+  // Map view-space X or Z range [lo, hi] back to the structure-local axis it comes from.
+  const int rot = ((view.rotation % 4) + 4) % 4;
+  bool localZ = false, flipped = false;
+  if (axis == 0) {
+    switch (rot) {
+    case 0: localZ = false; flipped = view.mirror; break;
+    case 1: localZ = true; flipped = true; break;
+    case 2: localZ = false; flipped = !view.mirror; break;
+    default: localZ = true; flipped = false; break;
+    }
+  } else {
+    switch (rot) {
+    case 0: localZ = true; flipped = false; break;
+    case 1: localZ = false; flipped = view.mirror; break;
+    case 2: localZ = true; flipped = true; break;
+    default: localZ = false; flipped = !view.mirror; break;
+    }
+  }
+  const int dim = localZ ? s.size[2] : s.size[0];
+  const int c0 = flipped ? dim - 1 - hi : lo;
+  const int c1 = flipped ? dim - 1 - lo : hi;
+  if (localZ) b.z0 = c0, b.z1 = c1;
+  else b.x0 = c0, b.x1 = c1;
+  return b;
+}
+
+bool SliceFilter::showsCoord(int wx, int wy, int wz) const {
+  if (layers == View::Layers::All || sliceBy == View::SliceBy::Material) return true;
+  const int c = sliceBy == View::SliceBy::X ? wx : sliceBy == View::SliceBy::Z ? wz : wy;
+  switch (layers) {
+  case View::Layers::Single: return c == layer;
+  case View::Layers::UpTo: return c <= layer;
+  case View::Layers::From: return c >= layer;
+  default: return true;
+  }
+}
+
+bool SliceFilter::showsPalette(int32_t pal) const {
+  if (layers == View::Layers::All || sliceBy != View::SliceBy::Material) return true;
+  return pal >= 0 && static_cast<size_t>(pal) < paletteShown.size() && paletteShown[pal] != 0;
+}
+
+SliceFilter makeSliceFilter(const Structure &s, const View &view) {
+  SliceFilter f;
+  f.layers = view.layers;
+  f.sliceBy = view.sliceBy;
+  f.layer = view.layer;
+  if (view.layers == View::Layers::All || view.sliceBy != View::SliceBy::Material) return f;
+  f.paletteShown.assign(s.palette.size(), 0);
+  if (view.layers == View::Layers::Single && !view.layerMaterial.empty()) {
+    const std::string_view target = bareBlockName(view.layerMaterial);
+    for (size_t k = 0; k < s.palette.size(); ++k) {
+      if (!isEmpty(s.palette[k].name) && !isPistonArm(s.palette[k].name) && bareBlockName(s.palette[k].name) == target)
+        f.paletteShown[k] = 1;
+    }
+    return f;
+  }
+  const auto mats = sliceMaterials(s);
+  if (mats.empty()) return f;
+  int cur = view.layer;
+  if (!view.layerMaterial.empty()) {
+    const std::string_view target = bareBlockName(view.layerMaterial);
+    auto it = std::find(mats.begin(), mats.end(), target);
+    if (it == mats.end()) return f;
+    cur = static_cast<int>(it - mats.begin());
+  }
+  std::unordered_map<std::string_view, int> rank;
+  rank.reserve(mats.size());
+  for (size_t i = 0; i < mats.size(); ++i) rank.emplace(mats[i], static_cast<int>(i));
+  for (size_t k = 0; k < s.palette.size(); ++k) {
+    if (isEmpty(s.palette[k].name) || isPistonArm(s.palette[k].name)) continue;
+    const auto it = rank.find(bareBlockName(s.palette[k].name));
+    if (it == rank.end()) continue;
+    const int r = it->second;
+    const bool keep = view.layers == View::Layers::Single ? r == cur
+                      : view.layers == View::Layers::UpTo ? r <= cur
+                                                          : r >= cur;
+    if (keep) f.paletteShown[k] = 1;
+  }
+  return f;
+}
+
+size_t countWanted(const Structure &s, const View &view) {
+  const size_t palSize = s.palette.size();
+  if (s.layers[0].size() < s.volume() || palSize == 0) return 0;
+  const SliceFilter filter = makeSliceFilter(s, view);
+  std::vector<uint8_t> wanted(palSize, 0);
+  for (size_t k = 0; k < palSize; ++k) {
+    if (!isEmpty(s.palette[k].name) && !isPistonArm(s.palette[k].name) && filter.showsPalette(static_cast<int32_t>(k)))
+      wanted[k] = 1;
+  }
+  const SliceBounds b = sliceBounds(s, view);
+  if (b.empty()) return 0;
+  size_t n = 0;
+  for (int x = b.x0; x <= b.x1; ++x)
+    for (int y = b.y0; y <= b.y1; ++y) {
+      const int32_t *row = &s.layers[0][s.index(x, y, 0)];
+      for (int z = b.z0; z <= b.z1; ++z) {
+        const int32_t idx = row[z];
+        n += idx >= 0 && static_cast<size_t>(idx) < palSize && wanted[idx];
+      }
+    }
+  return n;
+}
+
 HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View &view, size_t maxQuads,
-                       const std::unordered_set<uint64_t> *placed, const TextureResolver *textures, bool buildOutlines) {
+                       const std::unordered_set<uint64_t> *placed, const TextureResolver *textures, bool buildOutlines, const std::unordered_set<uint64_t> *dry) {
   static std::atomic<uint64_t> generations{0};
   HologramMesh mesh;
   mesh.generation = ++generations;
@@ -201,23 +361,20 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   const int sx = s.size[0], sy = s.size[1], sz = s.size[2];
   const int rot = ((view.rotation % 4) + 4) % 4;
 
-  auto shownLayer = [&](int y) {
-    switch (view.layers) {
-    case View::Layers::Single: return y == view.layer;
-    case View::Layers::UpTo: return y <= view.layer;
-    default: return true;
-    }
-  };
+  const SliceFilter filter = makeSliceFilter(s, view);
 
   std::vector<uint8_t> solid(s.volume(), 0);
+  std::vector<uint8_t> wet(s.volume(), 0);  // ghost water sharing the cell with its block
   std::vector<std::array<float, 3>> colors(s.palette.size());
+  std::vector<EntityKind> kinds(s.palette.size(), EntityKind::None);
   std::vector<Shape> shapes(s.palette.size());
   std::vector<Cover> covers(s.palette.size());
   std::vector<uint8_t> paletteEmpty(s.palette.size(), 0);
   for (size_t k = 0; k < s.palette.size(); ++k) {
     paletteEmpty[k] = isEmpty(s.palette[k].name) ? 1 : 0;
     shapes[k] = shapeOf(s.palette[k]);
-    covers[k] = coverOf(s.palette[k].name, shapes[k]);
+    if (textures) kinds[k] = entityKind(s.palette[k].name);
+    covers[k] = kinds[k] != EntityKind::None ? Cover::None : coverOf(s.palette[k].name, shapes[k]);
   }
 
   // Texture of a face by palette entry and world face, looked up once.
@@ -288,32 +445,50 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
   // An arm goes with its piston, the one next to it on the arm's axis.
   auto pistonPlaced = [&](int x, int y, int z, const BlockState &arm) {
     const nbt::Tag *facing = arm.states.get("facing_direction");
-    const int axis = facing && facing->i >= 4 ? 0 : facing && facing->i >= 2 ? 2 : 1;
-    for (int side : {-1, 1}) {
-      std::array<int, 3> n{x, y, z};
-      n[axis] += side;
-      if (n[axis] < 0 || n[axis] >= s.size[axis]) continue;
-      const int32_t p = layer0[s.index(n[0], n[1], n[2])];
-      const auto c = cellOf(n[0], n[1], n[2]);
-      if (p >= 0 && s.palette[p].name.ends_with("piston") && placed->count(packWorld(c[0], c[1], c[2]))) return true;
-    }
+    // Piston facing uses S/N/E/W for values 2..5. The base lies behind the arm.
+    static constexpr int behind[6][3] = {{0,1,0}, {0,-1,0}, {0,0,-1}, {0,0,1}, {-1,0,0}, {1,0,0}};
+    const auto parentAt = [&](int dir) {
+      const auto &d = behind[dir];
+      const int nx = x + d[0], ny = y + d[1], nz = z + d[2];
+      if (nx < 0 || nx >= sx || ny < 0 || ny >= sy || nz < 0 || nz >= sz) return false;
+      const int32_t p = layer0[s.index(nx, ny, nz)];
+      if (p < 0 || !s.palette[p].name.ends_with("piston")) return false;
+      if (const auto *axis = s.palette[p].states.get("facing_direction"); axis && axis->i != dir) return false;
+      const auto c = cellOf(nx, ny, nz);
+      return placed->contains(packWorld(c[0], c[1], c[2]));
+    };
+    if (facing && facing->i >= 0 && facing->i < 6) return parentAt(static_cast<int>(facing->i));
+    for (int dir = 0; dir < 6; ++dir)
+      if (parentAt(dir)) return true;
     return false;
   };
-  for (int x = 0; x < sx; ++x)
-    for (int y = 0; y < sy; ++y) {
-      if (!shownLayer(y)) continue;
-      for (int z = 0; z < sz; ++z) {
-        const size_t i = s.index(x, y, z);
-        const int32_t idx = layer0[i];
-        if (idx < 0 || paletteEmpty[idx]) continue;
-        if (hasPlaced) {
-          const auto c = cellOf(x, y, z);
-          if (placed->count(packWorld(c[0], c[1], c[2]))) continue;
-          if (isPistonArm(s.palette[idx].name) && pistonPlaced(x, y, z, s.palette[idx])) continue;
+  const SliceBounds b = sliceBounds(s, view);
+  if (!b.empty()) {
+    for (int x = b.x0; x <= b.x1; ++x)
+      for (int y = b.y0; y <= b.y1; ++y)
+        for (int z = b.z0; z <= b.z1; ++z) {
+          const size_t i = s.index(x, y, z);
+          const int32_t idx = layer0[i];
+          if (idx < 0 || paletteEmpty[idx] || !filter.showsPalette(idx)) continue;
+          if (const int32_t w = i < s.layers[1].size() ? s.layers[1][i] : -1; w >= 0 && isWater(s.palette[w].name)) {
+            const auto c = cellOf(x, y, z);
+            const uint64_t key = packWorld(c[0], c[1], c[2]);
+            wet[i] = !hasPlaced || !placed->count(key) || (dry && dry->count(key));
+          }
+          if (hasPlaced) {
+            const auto c = cellOf(x, y, z);
+            if (placed->count(packWorld(c[0], c[1], c[2]))) continue;
+          }
+          if (isPistonArm(s.palette[idx].name)) {
+            if (!hasPlaced || !pistonPlaced(x, y, z, s.palette[idx])) {
+              const auto c = cellOf(x, y, z);
+              mesh.extensionArms.insert(packWorld(c[0], c[1], c[2]));
+            }
+            continue;
+          }
+          solid[i] = 1;
         }
-        solid[i] = 1;
-      }
-    }
+  }
 
   // Flat edge deduplication bitset (bits 0/1/2 = +X/+Y/+Z edge from vertex) avoids hundreds of thousands of
   // hash-table allocations during mesh rebuilds; falls back to a packed uint64 set on huge sparse dimensions.
@@ -352,6 +527,32 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
           for (int y = by; y < ey && !hitLimit; ++y)
             for (int z = bz; z < ez; ++z) {
               const size_t i = s.index(x, y, z);
+              if (wet[i]) {  // its own faces, outside the block's quad range, so a drawn block model never hides them
+                for (int f = 0; f < 6; ++f) {
+                  const int nx = x + kDir[f][0], ny = y + kDir[f][1], nz = z + kDir[f][2];
+                  if (nx >= 0 && ny >= 0 && nz >= 0 && nx < sx && ny < sy && nz < sz) {
+                    const size_t n = s.index(nx, ny, nz);
+                    if (wet[n] || (solid[n] && covers[layer0[n]] == Cover::Opaque)) continue;
+                  }
+                  if (mesh.quads.size() >= maxQuads) {
+                    hitLimit = true;
+                    break;
+                  }
+                  Quad q{};
+                  for (int k = 0; k < 4; ++k) {
+                    const auto &v = kCorner[f][view.mirror ? 3 - k : k];
+                    q.v[k] = toWorld(x + v[0], y + v[1] * 0.875f, z + v[2]);  // water stands a bit below the cell top
+                  }
+                  q.r = 0.25f, q.g = 0.45f, q.b = 0.95f, q.opacity = 0.6f;
+                  mesh.quads.push_back(q);
+                  if (textures) {
+                    QuadUv uv{};
+                    uv.shade = kShade[static_cast<int>(worldFaces[f])];
+                    for (auto &corner : uv.uv) corner[0] = -1.0f;
+                    mesh.uvs.push_back(uv);
+                  }
+                }
+              }
               if (!solid[i]) continue;
               const int32_t pal = layer0[i];
               const auto &c = colors[pal];
@@ -364,6 +565,42 @@ HologramMesh buildMesh(const Structure &s, std::array<int, 3> origin, const View
               const auto first = static_cast<uint32_t>(mesh.quads.size());
               bool exposed = false;
               const std::array<int, 3> cell = cellOf(x, y, z);
+              if (kinds[pal] != EntityKind::None) {
+                const auto it = s.blockEntities.find(i);
+                static const nbt::Tag empty;
+                const auto model =
+                    entityModel(s.palette[pal], it == s.blockEntities.end() ? empty : it->second, kinds[pal],
+                                {int64_t(s.origin[0]) + x, int64_t(s.origin[1]) + y, int64_t(s.origin[2]) + z}, *textures);
+                if (!model.empty()) {
+                  if (model.size() > maxQuads - mesh.quads.size()) {
+                    hitLimit = true;
+                    break;
+                  }
+                  for (auto face : model) {
+                    for (auto &v : face.quad.v)
+                      v = toWorld(x + v.x / 16, y + v.y / 16, z + v.z / 16);
+                    if (view.mirror) {
+                      std::swap(face.quad.v[1], face.quad.v[3]);
+                      std::swap(face.texture.uv[1], face.texture.uv[3]);
+                    }
+                    const auto &v = face.quad.v;
+                    const Vec3f a{v[1].x - v[0].x, v[1].y - v[0].y, v[1].z - v[0].z};
+                    const Vec3f b{v[3].x - v[0].x, v[3].y - v[0].y, v[3].z - v[0].z};
+                    const Vec3f n{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+                    const float weight = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+                    if (weight > 0)
+                      face.texture.shade =
+                          (0.75f * std::abs(n.x) + 0.85f * std::abs(n.z) + (n.y > 0 ? 1.f : .6f) * std::abs(n.y)) / weight;
+                    face.quad.r = c[0] * face.texture.shade;
+                    face.quad.g = c[1] * face.texture.shade;
+                    face.quad.b = c[2] * face.texture.shade;
+                    mesh.quads.push_back(face.quad);
+                    mesh.uvs.push_back(face.texture);
+                  }
+                  mesh.models.push_back({cell[0], cell[1], cell[2], pal, first, static_cast<uint32_t>(model.size()), true});
+                  continue;
+                }
+              }
               for (int f = 0; f < (shape.flat() ? 1 : 6); ++f) {
                 const int nx = x + kDir[f][0], ny = y + kDir[f][1], nz = z + kDir[f][2];
                 const bool inside = nx >= 0 && ny >= 0 && nz >= 0 && nx < sx && ny < sy && nz < sz;
@@ -454,11 +691,14 @@ outline:
   constexpr int kEdge[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
                                 {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
   for (const auto &e : kEdge) mesh.lines.push_back({p[e[0]], p[e[1]]});
-  // Outline the shown layer too, so it's easy to find while building.
-  if (view.layers != View::Layers::All) {
-    const float ly0 = y0 + view.layer, ly1 = ly0 + 1;
-    const Vec3f q[8] = {{x0, ly0, z0}, {x1, ly0, z0}, {x1, ly0, z1}, {x0, ly0, z1},
-                        {x0, ly1, z0}, {x1, ly1, z0}, {x1, ly1, z1}, {x0, ly1, z1}};
+  // Outline the current spatial slice too, so it's easy to find while building.
+  if (view.layers != View::Layers::All && view.sliceBy != View::SliceBy::Material) {
+    float bx0 = x0, by0 = y0, bz0 = z0, bx1 = x1, by1 = y1, bz1 = z1;
+    if (view.sliceBy == View::SliceBy::Y) by0 = y0 + view.layer, by1 = by0 + 1;
+    else if (view.sliceBy == View::SliceBy::X) bx0 = x0 + view.layer, bx1 = bx0 + 1;
+    else if (view.sliceBy == View::SliceBy::Z) bz0 = z0 + view.layer, bz1 = bz0 + 1;
+    const Vec3f q[8] = {{bx0, by0, bz0}, {bx1, by0, bz0}, {bx1, by0, bz1}, {bx0, by0, bz1},
+                        {bx0, by1, bz0}, {bx1, by1, bz0}, {bx1, by1, bz1}, {bx0, by1, bz1}};
     for (const auto &e : kEdge) mesh.lines.push_back({q[e[0]], q[e[1]]});
   }
   return mesh;
@@ -499,12 +739,15 @@ void selectVisibleSections(const std::vector<MeshSection> &sections, const Vec3f
   }
 }
 
-int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world, bool *wantsAir) {
-  if (wantsAir) *wantsAir = false;
+// Structure index of a cell inside the structure and the shown slice, or false.
+static bool localIndex(const Structure &s, std::array<int, 3> origin, const View &view, const SliceFilter &filter,
+                       std::array<int, 3> world, size_t &out) {
   const auto size = viewSize(s, view);
-  int cx = world[0] - origin[0], y = world[1] - origin[1], cz = world[2] - origin[2];
-  if (cx < 0 || y < 0 || cz < 0 || cx >= size[0] || y >= size[1] || cz >= size[2]) return -1;
+  const int wx = world[0] - origin[0], y = world[1] - origin[1], wz = world[2] - origin[2];
+  if (wx < 0 || y < 0 || wz < 0 || wx >= size[0] || y >= size[1] || wz >= size[2]) return false;
+  if (!filter.showsCoord(wx, y, wz)) return false;
   // Undo the clockwise quarter turns one at a time (inverse of buildMesh's toWorld, per block).
+  int cx = wx, cz = wz;
   int w = size[0], d = size[2];
   const int rot = ((view.rotation % 4) + 4) % 4;
   for (int r = 0; r < rot; ++r) {
@@ -513,14 +756,46 @@ int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &vi
     std::swap(w, d);
   }
   if (view.mirror) cx = s.size[0] - 1 - cx;
-  switch (view.layers) {
-  case View::Layers::Single: if (y != view.layer) return -1; break;
-  case View::Layers::UpTo: if (y > view.layer) return -1; break;
-  default: break;
-  }
-  const int32_t idx = s.layers[0][s.index(cx, y, cz)];
+  out = s.index(cx, y, cz);
+  return true;
+}
+
+int32_t waterAt(const Structure &s, std::array<int, 3> origin, const View &view, const SliceFilter &filter,
+                std::array<int, 3> world) {
+  size_t i = 0;
+  if (!localIndex(s, origin, view, filter, world, i) || i >= s.layers[1].size() || !filter.showsPalette(s.layers[0][i]))
+    return -1;
+  const int32_t idx = s.layers[1][i];
+  return idx >= 0 && isWater(s.palette[idx].name) ? idx : -1;
+}
+
+int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, const SliceFilter &filter,
+                   std::array<int, 3> world, bool *wantsAir) {
+  if (wantsAir) *wantsAir = false;
+  size_t i = 0;
+  if (!localIndex(s, origin, view, filter, world, i)) return -1;
+  const int32_t idx = s.layers[0][i];
+  if (!filter.showsPalette(idx)) return -1;
   if (wantsAir) *wantsAir = idx >= 0 && s.palette[idx].name == "minecraft:air";
   return idx >= 0 && !isEmpty(s.palette[idx].name) && !isPistonArm(s.palette[idx].name) ? idx : -1;
+}
+
+int32_t expectedAt(const Structure &s, std::array<int, 3> origin, const View &view, std::array<int, 3> world, bool *wantsAir) {
+  if (view.layers != View::Layers::All && view.sliceBy == View::SliceBy::Material) {
+    // Fast zero-allocation path for single-material lookup.
+    if (view.layers == View::Layers::Single && !view.layerMaterial.empty()) {
+      SliceFilter passAll;
+      const int32_t idx = expectedAt(s, origin, view, passAll, world, nullptr);
+      if (wantsAir) *wantsAir = false;
+      return idx >= 0 && bareBlockName(s.palette[idx].name) == bareBlockName(view.layerMaterial) ? idx : -1;
+    }
+    return expectedAt(s, origin, view, makeSliceFilter(s, view), world, wantsAir);
+  }
+  SliceFilter spatial;
+  spatial.layers = view.layers;
+  spatial.sliceBy = view.sliceBy;
+  spatial.layer = view.layer;
+  return expectedAt(s, origin, view, spatial, world, wantsAir);
 }
 
 }  // namespace bematica

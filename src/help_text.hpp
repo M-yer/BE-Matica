@@ -6,17 +6,22 @@
 
 namespace help {
 
-enum class Lang { English, Spanish, Portuguese };
+enum class Lang { English, Spanish, Portuguese, Chinese };
 
 struct Topic {
   const char *title;
   const char *text;  // the launcher caps a description at 1024 bytes
 };
 
-// "es_MX", "pt-BR", "es" -> by the first two letters; anything else is English.
+// "es_MX", "pt-BR", "zh_CN", "zh-Hans", "es" -> by the first two letters (case-insensitive); anything else is English.
 constexpr Lang langForLocale(std::string_view locale) {
-  if (locale.starts_with("es")) return Lang::Spanish;
-  if (locale.starts_with("pt")) return Lang::Portuguese;
+  if (locale.size() >= 2) {
+    const char a = locale[0] >= 'A' && locale[0] <= 'Z' ? static_cast<char>(locale[0] + 32) : locale[0];
+    const char b = locale[1] >= 'A' && locale[1] <= 'Z' ? static_cast<char>(locale[1] + 32) : locale[1];
+    if (a == 'e' && b == 's') return Lang::Spanish;
+    if (a == 'p' && b == 't') return Lang::Portuguese;
+    if (a == 'z' && b == 'h') return Lang::Chinese;
+  }
   return Lang::English;
 }
 
@@ -126,14 +131,43 @@ inline constexpr std::array<Topic, 7> kPortuguese{{
      "list depois de adicionar arquivos lá por conta própria."},
 }};
 
+inline constexpr std::array<Topic, 7> kChinese{{
+    {"快速上手",
+     "1. 在 BE-Matica 标签页点击“导入结构”，选择 .mcstructure 文件（或 Java 版 .litematic，会自动转换）。\n"
+     "2. 在“结构”中选择它，投影会以你脚下为起点角落出现。\n"
+     "3. 在蓝色投影方块内建造，放置正确的方块会自动从投影中消失。"},
+    {"控制面板",
+     "开启 BE-Matica Controls 后屏幕会显示悬浮面板。拖动标题栏（圆点）可移动位置，箭头可折叠，标题栏显示建造进度。\n"
+     "移动页：方向键沿视线移动一格（上=前，左=左），▲/▼ 上下移动，旋转 +90° 旋转，镜像翻转，< 和 > 选择单层，全部显示所有层。\n"
+     "材料页：列出结构所需的全部方块，点击某一行可勾选标记完成。"},
+    {"替换方块",
+     "当方块种类不重要时可批量替换，例如用圆石替代 500 个平滑石头。\n"
+     "在面板的材料页点击某行的 ⋯，输入名称搜索并点选，或点击“手持方块”后手持目标方块点击任意方块（不会放置）。\n"
+     "投影、轻松放置和材料计数都会同步更新。已替换的行带 * 标记，再点 ⋯ 可撤销。原结构文件不会被修改。"},
+    {"锁定与位置记忆",
+     "加载的结构、位置、旋转、镜像和分层设置会在更改时自动保存，重启游戏或重进世界后自动恢复。\n"
+     "面板标题栏的锁图标可锁定位置：解锁前无法移动、旋转、镜像或移动到当前位置。"},
+    {"轻松放置",
+     "在“轻松放置”标签页中开启。手持结构所需的方块，瞄准投影方块点击即可精准放置；手持错误方块时会提示正确方块。\n"
+     "水和岩浆：使用水桶或岩浆桶瞄准目标位置正常倒出即可。"},
+    {"投影外观",
+     "投影不透明度、方块边框和半透明填充可调整投影方块的显示效果。关闭“显示投影”可暂时隐藏而不卸载结构。"},
+    {"文件位置",
+     "导入的结构保存在 Android/data/<启动器>/files/BE-Matica/structures。手动放入文件后请点击“刷新列表”。"},
+}};
+
 constexpr std::span<const Topic> topics(Lang lang) {
-  return lang == Lang::Spanish ? std::span<const Topic>(kSpanish)
+  return lang == Lang::Spanish      ? std::span<const Topic>(kSpanish)
          : lang == Lang::Portuguese ? std::span<const Topic>(kPortuguese)
+         : lang == Lang::Chinese    ? std::span<const Topic>(kChinese)
                                     : std::span<const Topic>(kEnglish);
 }
 
 constexpr const char *languageLabel(Lang lang) {
-  return lang == Lang::Spanish ? "Idioma" : lang == Lang::Portuguese ? "Idioma" : "Language";
+  return lang == Lang::Spanish      ? "Idioma"
+         : lang == Lang::Portuguese ? "Idioma"
+         : lang == Lang::Chinese    ? "语言"
+                                    : "Language";
 }
 
 }  // namespace help

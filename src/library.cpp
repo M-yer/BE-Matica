@@ -1,5 +1,6 @@
 #include "library.hpp"
 #include "blockmap.hpp"
+#include "block_entity.hpp"
 #include "itemmap.hpp"
 #include "litematic.hpp"
 
@@ -39,6 +40,54 @@ std::vector<fs::path> findStructures(const std::vector<fs::path> &dirs, std::vec
   }
   std::sort(files.begin(), files.end(), [](const fs::path &a, const fs::path &b) { return a.filename() < b.filename(); });
   return files;
+}
+
+bool checkStructurePath(const fs::path &file, const std::vector<fs::path> &roots, fs::path &canonical, std::string &error) {
+  for (const auto &part : file)
+    if (part == "..") return error = "path not allowed", false;
+  std::error_code ec;
+  const auto status = fs::symlink_status(file, ec);
+  if (ec || !fs::is_regular_file(status)) return error = "not a regular file", false;
+  if (file.extension() != ".mcstructure" && file.extension() != ".litematic")
+    return error = "not a structure file", false;
+  canonical = fs::canonical(file, ec);  // resolves symlinked folders on the way, so an escape shows up below
+  if (ec) return error = "cannot resolve path", false;
+  for (const auto &root : roots) {
+    if (root.empty()) continue;
+    const auto base = fs::canonical(root, ec);
+    if (ec) continue;
+    auto [b, f] = std::mismatch(base.begin(), base.end(), canonical.begin(), canonical.end());
+    if (b == base.end() && f != canonical.end()) return true;  // strictly inside the root
+  }
+  return error = "outside the structure folders", false;
+}
+
+bool renameStructure(const fs::path &file, const std::string &newNameIn, const std::vector<fs::path> &roots,
+                     fs::path &renamed, std::string &error) {
+  fs::path from;
+  if (!checkStructurePath(file, roots, from, error)) return false;
+  std::string name = newNameIn;
+  if (name.empty() || name.find_first_of("/\\") != std::string::npos || name.find('\0') != std::string::npos ||
+      name.find("..") != std::string::npos || name.front() == '.' || name.size() > 200)
+    return error = "invalid name", false;
+  const auto ext = from.extension().string();
+  if (fs::path(name).extension() != ext) name += ext;
+  if (fs::path(name).filename() != fs::path(name) || fs::path(name).stem().empty()) return error = "invalid name", false;
+  const auto to = from.parent_path() / name;
+  std::error_code ec;
+  if (fs::symlink_status(to, ec).type() != fs::file_type::not_found) return error = "a file with that name exists", false;
+  fs::rename(from, to, ec);
+  if (ec) return error = ec.message(), false;
+  renamed = to;
+  return true;
+}
+
+bool deleteStructure(const fs::path &file, const std::vector<fs::path> &roots, std::string &error) {
+  fs::path target;
+  if (!checkStructurePath(file, roots, target, error)) return false;
+  std::error_code ec;
+  if (!fs::remove(target, ec) || ec) return error = ec ? ec.message() : "could not delete", false;
+  return true;
 }
 
 std::uintmax_t availableMemory() {
@@ -138,32 +187,34 @@ std::vector<Material> materialProgress(const Structure &s, const std::array<int,
                                        const std::map<std::string, size_t> *inventory) {
   const size_t palSize = s.palette.size();
   std::vector<size_t> perEntry(palSize), builtPerEntry(palSize);
-  const bool allLayers = !visibleOnly || view.layers == View::Layers::All;
-  if (allLayers) {
+  View all = view;
+  all.layers = View::Layers::All;
+  const View &checkView = visibleOnly ? view : all;
+  const SliceFilter filter = makeSliceFilter(s, checkView);
+  if (filter.isAll()) {
     for (const auto &layer : s.layers)
       for (int32_t idx : layer)
         if (idx >= 0 && static_cast<size_t>(idx) < palSize) ++perEntry[idx];
+  } else if (checkView.sliceBy == View::SliceBy::Material) {
+    for (const auto &layer : s.layers)
+      for (int32_t idx : layer)
+        if (idx >= 0 && static_cast<size_t>(idx) < palSize && filter.showsPalette(idx)) ++perEntry[idx];
   } else {
-    const int y0 = view.layers == View::Layers::Single ? std::max(0, view.layer) : 0;
-    const int y1 = std::min(s.size[1] - 1, view.layer);
-    const int sx = s.size[0], sz = s.size[2];
-    if (y0 <= y1) {
+    const SliceBounds b = sliceBounds(s, checkView);
+    if (!b.empty()) {
       for (const auto &layer : s.layers) {
         if (layer.size() < s.volume()) continue;
-        for (int x = 0; x < sx; ++x)
-          for (int y = y0; y <= y1; ++y) {
+        for (int x = b.x0; x <= b.x1; ++x)
+          for (int y = b.y0; y <= b.y1; ++y) {
             const int32_t *row = &layer[s.index(x, y, 0)];
-            for (int z = 0; z < sz; ++z)
+            for (int z = b.z0; z <= b.z1; ++z)
               if (const int32_t idx = row[z]; idx >= 0 && static_cast<size_t>(idx) < palSize) ++perEntry[idx];
           }
       }
     }
   }
-  View all = view;
-  all.layers = View::Layers::All;
-  const View &checkView = visibleOnly ? view : all;
   for (uint64_t key : placed) {
-    const int32_t idx = expectedAt(s, origin, checkView, unpackWorld(key));
+    const int32_t idx = expectedAt(s, origin, checkView, filter, unpackWorld(key));
     if (idx >= 0 && static_cast<size_t>(idx) < palSize) ++builtPerEntry[idx];
   }
   std::map<std::string, Material> byName;
@@ -199,6 +250,12 @@ std::vector<Material> materialProgress(const Structure &s, const std::array<int,
 
 void substituteBlock(Structure &s, const std::string &from, const BlockState &to) {
   const std::string full = "minecraft:" + from;
+  if (!s.blockEntities.empty() && entityKind(from) != entityKind(to.name)) {
+    std::erase_if(s.blockEntities, [&](const auto &entry) {
+      const int32_t p = s.layers[0][entry.first];
+      return p >= 0 && (s.palette[p].name == full || s.palette[p].name == from);
+    });
+  }
   for (auto &entry : s.palette) {
     if (entry.name != full && entry.name != from) continue;
     BlockState next = to;

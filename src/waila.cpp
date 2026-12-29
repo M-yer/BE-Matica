@@ -1,5 +1,6 @@
 #include "waila.hpp"
 
+#include "i18n.hpp"
 #include "materials_panel.hpp"
 
 #include <pl/ModMenu.hpp>
@@ -50,15 +51,26 @@ void text(std::vector<mm::DrawCommand> &cmds, float x, float y, float size, uint
 // Rough label width, as in materials_panel.cpp (the launcher's font is proportional).
 float textWidth(const std::string &s, float font) {
   float em = 0;
-  for (unsigned char c : s) {
-    if ((c & 0xC0) == 0x80) continue;  // UTF-8 continuation byte
-    if (std::strchr("ijl|.,:;!'", c)) em += 0.25f;
-    else if (c == ' ') em += 0.25f;
-    else if (std::strchr("ftrI", c)) em += 0.34f;
-    else if (std::strchr("mwMW", c)) em += 0.85f;
-    else if (c >= 'A' && c <= 'Z') em += 0.65f;
-    else if (c >= 0x80) em += 0.4f;
-    else em += 0.53f;
+  for (size_t i = 0; i < s.size();) {
+    const auto c = static_cast<unsigned char>(s[i]);
+    const int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+    uint32_t cp = n == 1 ? c : c & (0xFF >> (n + 1));
+    for (int k = 1; k < n && i + k < s.size(); ++k) cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
+    i += n;
+    if (cp < 0x80) {
+      if (std::strchr("ijl|.,:;!'", static_cast<char>(cp))) em += 0.25f;
+      else if (cp == ' ') em += 0.25f;
+      else if (std::strchr("ftrI", static_cast<char>(cp))) em += 0.34f;
+      else if (std::strchr("mwMW", static_cast<char>(cp))) em += 0.85f;
+      else if (cp >= 'A' && cp <= 'Z') em += 0.65f;
+      else em += 0.53f;
+    } else if (cp >= 0x2E80) {
+      em += 1.0f;
+    } else if (cp >= 0x00C0 && cp <= 0x024F) {
+      em += 0.55f;
+    } else {
+      em += 0.4f;
+    }
   }
   return font * em;
 }
@@ -78,7 +90,9 @@ void LookCard::update(const hologram::LookInfo &info) {
     const float sh = surface.height > 0 ? surface.height : 1080, sw = surface.width > 0 ? surface.width : 2400;
     // Just under the top buttons (higher gets clipped on device); ends above the Easy Place toast (18%).
     const float font = sh * 0.02f, pad = font * 0.6f, lineH = font * 1.35f;
-    const std::string wants = !info.note.empty() ? info.note : info.match ? "Wants: " + info.want + " ✓" : "Wants: " + info.want;
+    const std::string wants = !info.note.empty() ? info.note
+                              : info.match       ? i18n::fmt("Wants: {0} \xE2\x9C\x93", info.want)
+                                                 : i18n::fmt("Wants: {0}", info.want);
     float w = textWidth(info.name, font);
     if (info.inside) w = std::max(w, textWidth(wants, font));
     w += font * 1.6f;

@@ -84,6 +84,31 @@ int main(int argc, char **argv) {
   const std::filesystem::path dir = argc > 1 ? argv[1] : "tests/data/litematic";
   testBedrockPalette(dir);
 
+  // The four cells deliberately collapse palette-only Java attributes on conversion.
+  for (bool java : {false, true}) {
+    Structure s, back;
+    LitematicInfo info;
+    std::string error;
+    CHECK(loadLitematic(readFile(dir / (java ? "models-java.litematic" : "models-bedrock.litematic")), s, info, error));
+    CHECK(loadMcstructure(saveMcstructure(s), back, error));
+    for (const auto *loaded : {&s, &back}) {
+      CHECK(loaded->blockEntities.size() == (java ? 5u : 4u));
+      const auto &actors = loaded->blockEntities;
+      CHECK(actors.at(0).get("color")->i == (java ? 11 : 5));
+      CHECK(actors.at(1).get("facing")->i == (java ? 5 : 4));
+      CHECK(actors.at(2).get("pairx")->i == 3);
+      if (java) {
+        CHECK(actors.at(3).get("Rotation")->f == 67.5);
+        CHECK(loaded->palette[loaded->layers[0][4]].name == "minecraft:glow_frame");
+        CHECK(actors.at(4).get("Item")->get("Name")->s == "minecraft:diamond_sword");
+        CHECK(actors.at(4).get("ItemRotation")->f == 90);
+      } else {
+        CHECK(actors.at(3).get("Item")->get("Name")->s == "minecraft:apple");
+        CHECK(actors.at(3).get("ItemRotation")->f == 45);
+      }
+    }
+  }
+
   for (const char *file : {"demo", "simple", "tower", "mansion", "island"}) {
     Structure s;
     LitematicInfo info;

@@ -3,6 +3,7 @@
 #include "mesh.hpp"
 #include "nbt.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -30,12 +31,19 @@ void setEnabled(bool enabled);
 void setAirPlace(bool on);
 // Auto-select: when the held block is wrong, switch to the hotbar slot that has the wanted one.
 void setAutoSelect(bool on);
+// Restock: when a held stack runs out, bring a matching stack from the main inventory into the hotbar.
+void setRestock(bool on);
+// Own worlds only: refill an empty hotbar slot from shulker boxes carried in the inventory.
+void setRestockFromShulkers(bool on);
 // The next block tap places nothing: `done` gets the full name of the item in the player's hand instead
 // ("minecraft:cobblestone", or "" for an empty hand). Works whether Easy Place is on or not.
-// Printer: holding the place button fills the nearest ghost blocks in reach that the player holds or has in the hotbar.
+// Printer: fills the nearest ghost blocks in reach that the player holds or has in the hotbar.
 // Runs in singleplayer / a world this device hosts; on other servers only with setPrinterOnServers.
 void setPrinter(bool on);
 void setPrinterOnServers(bool on);
+void setPrinterHandsFree(bool on);
+void setPrinterRadius(int blocks);
+void setPrinterSkipLiquids(bool on);
 // Creative, local world only: the in-process server sets every block of the shown structure (like /setblock).
 void paste();
 // True while this device runs the world's server (singleplayer or hosting).
@@ -109,8 +117,7 @@ public:
   size_t pendingCount() const { return cells_.size(); }
 
   bool sameTarget(const void *structureKey, const std::array<int, 3> &origin, const View &view) const {
-    return structureKey_ == structureKey && origin_ == origin && view_.rotation == view.rotation &&
-           view_.mirror == view.mirror && view_.layers == view.layers && view_.layer == view.layer;
+    return structureKey_ == structureKey && origin_ == origin && view_ == view;
   }
 
   // Runs one bounded tick of post-paste client recheck. Returns how many checkPlaced calls were issued.
@@ -174,12 +181,16 @@ struct Capabilities {
   bool serverCreativeInject = false;
   bool serverAutoSneak = false;
   bool serverPaste = false;
+  bool serverShulkerRefill = false;
   bool clientHotbarSelect = false;
   bool clientPickBlock = false;
+  bool clientRestock = false;
   bool printer = false;
 };
 
-inline Capabilities capabilities(bool isLocalWorld, bool printerOn, bool printerServersOn, bool hasUseOnHook) {
+inline Capabilities capabilities(bool isLocalWorld, bool printerOn, bool printerServersOn, bool hasUseOnHook,
+                                 bool hasClientRestock = false, bool shulkerRefillOn = false,
+                                 bool hasShulkerSigs = false) {
   return {
       .serverOrient = isLocalWorld,
       .serverFacing = isLocalWorld,
@@ -187,11 +198,248 @@ inline Capabilities capabilities(bool isLocalWorld, bool printerOn, bool printer
       .serverCreativeInject = isLocalWorld,
       .serverAutoSneak = isLocalWorld && hasUseOnHook,
       .serverPaste = isLocalWorld,
+      .serverShulkerRefill = isLocalWorld && shulkerRefillOn && hasShulkerSigs,
       .clientHotbarSelect = true,
       .clientPickBlock = true,
+      .clientRestock = hasClientRestock,
       .printer = printerOn && (isLocalWorld || printerServersOn),
   };
 }
+
+// Picks a target hotbar slot (0..8) for restocking, or -1 if none is safe.
+// Prefers `selectedSlot` when empty, then any other empty hotbar slot.
+// In survival, NEVER overwrites an occupied hotbar slot (especially the held item).
+inline int pickRestockSlot(const std::array<bool, 9> &hotbarOccupied, int selectedSlot, bool isSurvival) {
+  if (selectedSlot >= 0 && selectedSlot < 9 && !hotbarOccupied[static_cast<size_t>(selectedSlot)]) return selectedSlot;
+  for (int slot = 0; slot < 9; ++slot)
+    if (!hotbarOccupied[static_cast<size_t>(slot)]) return slot;
+  if (isSurvival) return -1;
+  return selectedSlot >= 0 && selectedSlot < 9 ? selectedSlot : -1;
+}
+
+// True for any Bedrock shulker box item name (with or without "minecraft:").
+inline bool isShulkerBoxName(std::string_view name) {
+  if (name.starts_with("minecraft:")) name.remove_prefix(10);
+  return name == "shulker_box" || name == "undyed_shulker_box" ||
+         (name.size() > 12 && name.ends_with("_shulker_box"));
+}
+
+// Validates the ItemStackNetIdVariant of a non-empty source stack before sending a client ItemStackRequest.
+// Index 0 = ItemStackNetId (server id, must be > 0), 1 = ItemStackRequestId, 2 = ItemStackLegacyRequestId.
+inline bool isValidSourceNetId(int32_t variantIndex, int32_t serverNetId) {
+  if (variantIndex == 0) return serverNetId > 0;
+  return variantIndex == 1 || variantIndex == 2;
+}
+
+// Index of the largest positive stack count (ties broken by lowest index), or -1 if none.
+inline int pickBestStackIndex(const std::vector<int> &counts) {
+  int best = -1, bestCount = 0;
+  for (size_t i = 0; i < counts.size(); ++i)
+    if (counts[i] > bestCount) {
+      bestCount = counts[i];
+      best = static_cast<int>(i);
+    }
+  return best;
+}
+
+// Deduplicates in-flight client restock requests so holding the place button on a remote server does not
+// spam identical ItemStackRequests while waiting for ItemStackResponsePacket.
+class RestockTracker {
+public:
+  static constexpr int64_t kDefaultCooldownMs = 500;
+
+  bool inFlight(int64_t nowMs, uintptr_t itemKey, int dstSlot) const {
+    return untilMs_ > nowMs && itemKey_ == itemKey && dstSlot_ == dstSlot;
+  }
+
+  void record(int64_t nowMs, uintptr_t itemKey, int srcSlot, int dstSlot, int64_t cooldownMs = kDefaultCooldownMs) {
+    untilMs_ = nowMs + cooldownMs;
+    itemKey_ = itemKey;
+    srcSlot_ = srcSlot;
+    dstSlot_ = dstSlot;
+  }
+
+  void clear() {
+    untilMs_ = 0;
+    itemKey_ = 0;
+    srcSlot_ = -1;
+    dstSlot_ = -1;
+  }
+
+  int lastSource() const { return srcSlot_; }
+  int lastDest() const { return dstSlot_; }
+
+private:
+  int64_t untilMs_ = 0;
+  uintptr_t itemKey_ = 0;
+  int srcSlot_ = -1;
+  int dstSlot_ = -1;
+};
+
+// Pure NBT shulker box extraction (host-testable conservation invariant: total before == total after + takenOut).
+// Extracts up to `maxTake` items from the largest matching entry in `shulkerUserData["Items"]`.
+// When `takenOut == entryCount`, the entry is erased from "Items"; otherwise its "Count" is decremented in place.
+// Non-matching entries and all other shulker metadata (custom names, etc.) remain untouched.
+inline const nbt::Tag *findCompoundField(const nbt::Tag &compound, std::string_view key) {
+  if (compound.type != nbt::Type::Compound) return nullptr;
+  for (size_t i = 0; i < compound.keys.size() && i < compound.items.size(); ++i)
+    if (compound.keys[i] == key) return &compound.items[i];
+  return nullptr;
+}
+
+template <typename MatchFn>
+inline bool extractFromShulkerNbt(nbt::Tag &shulkerUserData, MatchFn &&matches, int maxTake, nbt::Tag &extractedOut,
+                                  int &takenOut) {
+  extractedOut = {};
+  takenOut = 0;
+  if (shulkerUserData.type != nbt::Type::Compound || maxTake <= 0) return false;
+
+  nbt::Tag *itemsList = nullptr;
+  for (size_t i = 0; i < shulkerUserData.keys.size() && i < shulkerUserData.items.size(); ++i)
+    if (shulkerUserData.keys[i] == "Items") {
+      itemsList = &shulkerUserData.items[i];
+      break;
+    }
+  if (!itemsList || itemsList->type != nbt::Type::List || itemsList->listType != nbt::Type::Compound) return false;
+
+  auto countOf = [](const nbt::Tag &entry) -> int {
+    const nbt::Tag *c = findCompoundField(entry, "Count");
+    if (!c || (c->type != nbt::Type::Byte && c->type != nbt::Type::Short && c->type != nbt::Type::Int)) return 0;
+    return c->i > 0 && c->i <= 127 ? static_cast<int>(c->i) : 0;
+  };
+
+  std::vector<int> counts(itemsList->items.size(), 0);
+  for (size_t i = 0; i < itemsList->items.size(); ++i) {
+    const nbt::Tag &entry = itemsList->items[i];
+    if (entry.type != nbt::Type::Compound || !matches(entry)) continue;
+    counts[i] = countOf(entry);
+  }
+  const int best = pickBestStackIndex(counts);
+  if (best < 0) return false;
+
+  const int have = counts[static_cast<size_t>(best)];
+  const int take = maxTake < have ? maxTake : have;
+  nbt::Tag &entry = itemsList->items[static_cast<size_t>(best)];
+  extractedOut = entry;
+  for (size_t i = 0; i < extractedOut.keys.size() && i < extractedOut.items.size(); ++i)
+    if (extractedOut.keys[i] == "Count") {
+      extractedOut.items[i].i = take;
+      break;
+    }
+
+  if (take == have) {
+    itemsList->items.erase(itemsList->items.begin() + best);
+  } else {
+    for (size_t i = 0; i < entry.keys.size() && i < entry.items.size(); ++i)
+      if (entry.keys[i] == "Count") {
+        entry.items[i].i = have - take;
+        break;
+      }
+  }
+  takenOut = take;
+  return true;
+}
+
+template <typename MatchFn>
+inline int countMatchingInShulkerNbt(const nbt::Tag &shulkerUserData, MatchFn &&matches) {
+  const nbt::Tag *itemsList = findCompoundField(shulkerUserData, "Items");
+  if (!itemsList || itemsList->type != nbt::Type::List || itemsList->listType != nbt::Type::Compound) return 0;
+  int total = 0;
+  for (const nbt::Tag &entry : itemsList->items) {
+    if (entry.type != nbt::Type::Compound || !matches(entry)) continue;
+    const nbt::Tag *c = findCompoundField(entry, "Count");
+    if (c && (c->type == nbt::Type::Byte || c->type == nbt::Type::Short || c->type == nbt::Type::Int) && c->i > 0)
+      total += static_cast<int>(c->i);
+  }
+  return total;
+}
+struct PrinterConfig {
+  static constexpr int kMinRadius = 1;
+  static constexpr int kDefaultRadius = 5;
+  static constexpr int kLocalMaxRadius = 10;
+  static constexpr float kServerMaxRadius = 4.5f;         // normal reach on servers
+  static constexpr int64_t kServerPlaceIntervalMs = 200;  // normal held-button placement speed (~4 ticks)
+  static constexpr int64_t kLocalPlaceIntervalMs = 100;   // hands-free pacing in own worlds
+  static constexpr int64_t kBreakPauseMs = 2000;          // short pause after breaking a block of the build
+
+  bool enabled = false;
+  bool onServers = false;   // existing per-server opt-in ("only on servers without anti-cheat"), default off
+  bool handsFree = false;   // place without holding the place button, default off
+  int radius = kDefaultRadius;
+  bool skipLiquids = true;  // default matches existing behaviour (skip water/lava cells)
+};
+
+// Effective printer parameters after applying own-world vs remote-server rules.
+struct PrinterPolicy {
+  bool active = false;
+  bool handsFreeActive = false;
+  float reach = 0.0f;
+  int64_t minIntervalMs = 0;
+  bool skipLiquids = true;
+};
+
+inline PrinterPolicy printerPolicy(const PrinterConfig &cfg, bool isLocalWorld, bool hasTickHook) {
+  const bool allowed = cfg.enabled && (isLocalWorld || cfg.onServers);
+  const int clamped = std::clamp(cfg.radius, PrinterConfig::kMinRadius, PrinterConfig::kLocalMaxRadius);
+  const float reach = isLocalWorld ? static_cast<float>(clamped)
+                                   : std::min(static_cast<float>(clamped), PrinterConfig::kServerMaxRadius);
+  return {
+      .active = allowed,
+      .handsFreeActive = allowed && cfg.handsFree && hasTickHook,
+      .reach = reach,
+      .minIntervalMs = isLocalWorld ? PrinterConfig::kLocalPlaceIntervalMs : PrinterConfig::kServerPlaceIntervalMs,
+      .skipLiquids = cfg.skipLiquids,
+  };
+}
+
+// Tracks break-pause and placement pacing for Printer (hands-free and server rate cap).
+class PrinterState {
+public:
+  // Breaking a block of the build briefly pauses automatic placement so it is not immediately replaced.
+  void noteBreak(int64_t nowMs, bool inBuild, int64_t pauseMs = PrinterConfig::kBreakPauseMs) {
+    if (!inBuild) return;
+    const int64_t until = nowMs + pauseMs;
+    if (until > pausedUntilMs_) pausedUntilMs_ = until;
+  }
+
+  bool isPaused(int64_t nowMs) const { return pausedUntilMs_ > 0 && nowMs < pausedUntilMs_; }
+
+  bool canScanHandsFree(int64_t nowMs, int64_t minIntervalMs) const {
+    if (isPaused(nowMs)) return false;
+    if (lastPlaceMs_ > 0 && (nowMs - lastPlaceMs_) < minIntervalMs) return false;
+    return lastScanMs_ == 0 || (nowMs - lastScanMs_) >= minIntervalMs;
+  }
+
+  void noteHandsFreeScan(int64_t nowMs) { lastScanMs_ = nowMs; }
+
+  // Hands-free always enforces break-pause and `minIntervalMs`. Button-held printer respects break-pause,
+  // and on remote servers also enforces `minIntervalMs` so it never exceeds normal placement speed.
+  bool canPlace(int64_t nowMs, bool handsFree, bool isLocalWorld, int64_t minIntervalMs) const {
+    if (isPaused(nowMs)) return false;
+    if (!handsFree && isLocalWorld) return true;
+    return lastPlaceMs_ == 0 || (nowMs - lastPlaceMs_) >= minIntervalMs;
+  }
+
+  void notePlaced(int64_t nowMs) { lastPlaceMs_ = nowMs; }
+
+  void reset() {
+    pausedUntilMs_ = 0;
+    lastPlaceMs_ = 0;
+    lastScanMs_ = 0;
+  }
+
+  // Printer never places liquid blocks (buckets); world liquid cells are skipped unless skipLiquids is false.
+  static bool cellReplaceable(bool worldIsAir, bool worldIsLiquid, bool wantsLiquidBlock, bool skipLiquids) {
+    if (wantsLiquidBlock) return false;
+    if (worldIsAir) return true;
+    return !skipLiquids && worldIsLiquid;
+  }
+
+private:
+  int64_t pausedUntilMs_ = 0;
+  int64_t lastPlaceMs_ = 0;
+  int64_t lastScanMs_ = 0;
+};
 
 }  // namespace detail
 

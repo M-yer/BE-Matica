@@ -1,5 +1,6 @@
 // The Ore UI page built from a launcher settings schema, and control events mapped back to settings.
 #include "oreui.hpp"
+#include "i18n.hpp"
 
 #include <cassert>
 #include <cstdio>
@@ -64,6 +65,14 @@ int main() {
   const json mc = json::parse(buildPage(mixedCaseSchema, "settings").spec);
   assert(mc["controls"].size() == 3);  // $back, a (false), b (true); c hidden because a is "False"
   assert(mc["controls"][1]["value"] == false && mc["controls"][2]["value"] == true);
+
+  // Back button follows the active language and falls back to English.
+  bematica::i18n::setLang(bematica::i18n::Lang::Chinese);
+  assert(json::parse(buildPage(schema, "settings").spec)["controls"][0]["label"] == "< 返回");
+  bematica::i18n::setLang(bematica::i18n::Lang::Spanish);
+  assert(json::parse(buildPage(schema, "settings").spec)["controls"][0]["label"] == "< Volver");
+  bematica::i18n::setLang(bematica::i18n::Lang::English);
+  assert(json::parse(buildPage(schema, "settings").spec)["controls"][0]["label"] == "< Back");
 
   std::puts("Ore UI tests passed");
 }

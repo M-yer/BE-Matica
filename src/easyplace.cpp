@@ -36,9 +36,14 @@ namespace {
 using namespace game;
 using Cell = std::array<int, 3>;
 
+// Given to hook() directly, never through a local: the preloader rewrites it when any mod hooks the same function.
 std::atomic<BuildBlockFn> gBuildOrig{nullptr};
 std::atomic<UseItemFn> gUseOrig{nullptr};
+std::atomic<DestroyBlockFn> gDestroyOrig{nullptr};
+std::atomic<GameModeTickFn> gGameModeTickOrig{nullptr};
+std::atomic<GameModeTickFn> gSurvivalModeTickOrig{nullptr};
 void *gBuildTarget = nullptr, *gUseTarget = nullptr;
+void *gDestroyTarget = nullptr, *gGameModeTickTarget = nullptr, *gSurvivalModeTickTarget = nullptr;
 constexpr float kReach = 6.0f;  // blocks; how far a tap into the air can reach a ghost block
 GetBlockFn gGetBlock = nullptr;
 ItemBlockTypeFn gItemBlockType = nullptr;
@@ -60,6 +65,15 @@ PlayerGameTypeFn gGameType = nullptr;
 ItemStackCopyFn gItemStackCopy = nullptr;
 ItemStackFromBlockFn gItemStackFromBlock = nullptr;
 ItemStackFromNameFn gItemStackFromName = nullptr;
+InitOpenContainerFn gInitOpenContainer = nullptr;
+BeginRequestFn gBeginRequest = nullptr;
+AddRequestActionFn gAddAction = nullptr;
+EndRequestFn gEndRequest = nullptr;
+FlushRequestsFn gFlushRequests = nullptr;
+MakePlaceActionFn gMakePlaceAction = nullptr;
+ItemStackDefaultCtorFn gItemStackDefaultCtor = nullptr;
+ItemStackBaseLoadFn gItemStackBaseLoad = nullptr;
+CompoundTagGetListFn gCompoundTagGetList = nullptr;
 std::atomic<ServerTickFn> gServerTickOrig{nullptr};
 void *gServerTickTarget = nullptr;
 BlockRegistryFn gRegistry = nullptr;
@@ -71,7 +85,13 @@ BlockStateByNameFn gStateByName = nullptr;
 std::atomic_bool gEnabled{false};
 std::atomic_bool gAirPlace{true};
 std::atomic_bool gAutoSelect{true};
+std::atomic_bool gRestock{false};
+std::atomic_bool gRestockShulker{false};
 std::atomic_bool gPrinter{false}, gPrinterServers{false};
+std::atomic_bool gPrinterHandsFree{false}, gPrinterSkipLiquids{true};
+std::atomic_int gPrinterRadius{detail::PrinterConfig::kDefaultRadius};
+std::mutex gPrinterMu;
+detail::PrinterState gPrinterState;
 std::atomic_bool gPasteWanted{false};
 std::atomic<int64_t> gServerSeenMs{0};  // last tick of a ServerPlayer in this process: the world is local
 
@@ -100,11 +120,34 @@ thread_local bool tInside = false;  // our own calls into buildBlock pass straig
 // call. The server handles it on its own thread after our client call returned, so the record outlives the call.
 std::atomic<UseItemOnFn> gUseOnOrig{nullptr};
 void *gUseOnTarget = nullptr;
+bool hasClientRestockSigs() {
+  return gInitOpenContainer && gBeginRequest && gAddAction && gEndRequest && gFlushRequests && gMakePlaceAction;
+}
+bool hasShulkerRefillSigs() {
+  return gItemStackDefaultCtor && gItemStackBaseLoad && gCompoundTagGetList && gItemStackCopy &&
+         gServerTickOrig.load(std::memory_order_acquire) != nullptr;
+}
 detail::Capabilities currentCaps() {
   return detail::capabilities(localWorld(), gPrinter.load(std::memory_order_relaxed),
-                              gPrinterServers.load(std::memory_order_relaxed), gUseOnTarget != nullptr);
+                              gPrinterServers.load(std::memory_order_relaxed), gUseOnTarget != nullptr,
+                              hasClientRestockSigs(), gRestockShulker.load(std::memory_order_relaxed),
+                              hasShulkerRefillSigs());
 }
-bool printerActive() { return currentCaps().printer; }
+detail::PrinterPolicy currentPrinterPolicy() {
+  const detail::PrinterConfig cfg{
+      .enabled = gPrinter.load(std::memory_order_relaxed),
+      .onServers = gPrinterServers.load(std::memory_order_relaxed),
+      .handsFree = gPrinterHandsFree.load(std::memory_order_relaxed),
+      .radius = gPrinterRadius.load(std::memory_order_relaxed),
+      .skipLiquids = gPrinterSkipLiquids.load(std::memory_order_relaxed),
+  };
+  // Require ServerPlayerTick alongside a GameMode tick hook so hands-free never runs on a ServerPlayer's GameMode.
+  const bool hasTickHook = (gGameModeTickOrig.load(std::memory_order_acquire) != nullptr ||
+                            gSurvivalModeTickOrig.load(std::memory_order_acquire) != nullptr) &&
+                           gServerTickOrig.load(std::memory_order_acquire) != nullptr;
+  return detail::printerPolicy(cfg, localWorld(), hasTickHook);
+}
+bool printerActive() { return currentPrinterPolicy().active; }
 std::mutex gSneakMutex;
 struct SneakClick {
   bool armed = false;
@@ -191,12 +234,14 @@ bool safeRead(const void *src, void *dst, size_t n) {
 // Class name of a polymorphic game object from its RTTI ("5Level" -> "Level"), or "" if it is not one.
 VirtualIdentity gLevel{off::Level_vtGetHitResult}, gDimension{0x28}, gInventory{0x8};
 VirtualIdentity gContainer{off::Container_vtSetItem};
+VirtualIdentity gNetMgr{off::ItemStackNetManager_vtInitOpenContainer};
 
 VirtualIdentity sourceIdentity() { return {off::BlockSource_vtSetBlock, reinterpret_cast<void *>(gSetBlock)}; }
 bool isServerPlayer(const void *player) { return VirtualIdentity{0xC8, gServerTickTarget}.matches(player); }
 
 struct Fields {
   int level = -1, dimension = -1, blockSource = -1, inventory = -1;
+  int netMgr = off::Player_itemStackNetManager;
 };
 
 void *discover(const VirtualIdentity &identity, const void *owner, int &offset, unsigned from, unsigned to) {
@@ -206,6 +251,8 @@ void *discover(const VirtualIdentity &identity, const void *owner, int &offset, 
 }
 
 thread_local Fields gFields;
+
+void *netMgrOf(void *player) { return discover(gNetMgr, player, gFields.netMgr, 0x800, 0xE00); }
 
 void *sourceOf(void *player) {
   void *dimension = discover(gDimension, player, gFields.dimension, 0x100, 0x400);
@@ -231,13 +278,35 @@ const void *blockTypeOf(const std::string &name) {
   return type;
 }
 
+bool isLiquidType(uintptr_t type) {
+  static std::array<uintptr_t, 4> liquids{};
+  static bool built = false;
+  if (!built) {
+    built = true;
+    static constexpr const char *kNames[4] = {"minecraft:water", "minecraft:flowing_water", "minecraft:lava",
+                                              "minecraft:flowing_lava"};
+    for (size_t i = 0; i < 4; ++i)
+      if (const void *t = blockTypeOf(kNames[i])) liquids[i] = untag(t);
+  }
+  return type != 0 && std::find(liquids.begin(), liquids.end(), type) != liquids.end();
+}
+
 struct World {
   void *blockSource;
   const void *airType;
-  bool isAir(const Cell &c) const {
+  uintptr_t blockTypeAt(const Cell &c) const {
     const BlockPos p{c[0], c[1], c[2]};
     void *block = gGetBlock(blockSource, p);
-    return block && untag(at<void *>(block, off::Block_blockType)) == untag(airType);
+    return block ? untag(at<void *>(block, off::Block_blockType)) : 0;
+  }
+  bool isAir(const Cell &c) const {
+    const uintptr_t t = blockTypeAt(c);
+    return t != 0 && t == untag(airType);
+  }
+  bool isLiquid(const Cell &c) const { return isLiquidType(blockTypeAt(c)); }
+  bool isAirOrLiquid(const Cell &c) const {
+    const uintptr_t t = blockTypeAt(c);
+    return t != 0 && (t == untag(airType) || isLiquidType(t));
   }
 };
 
@@ -291,7 +360,7 @@ void noteResult(const Cell &c, bool placed) {
 
 // False while the game would refuse `c`: nothing under a block that needs a floor, or it was refused a moment ago.
 bool canPlaceNow(const Structure &s, int32_t palette, const World &w, const Cell &c) {
-  if (needsFloor(s.palette[palette]) && w.isAir(Cell{c[0], c[1] - 1, c[2]})) return false;
+  if (needsFloor(s.palette[palette]) && w.isAirOrLiquid(Cell{c[0], c[1] - 1, c[2]})) return false;
   const auto it = tRefused.find(c);
   return it == tRefused.end() || it->second < std::chrono::steady_clock::now();
 }
@@ -312,10 +381,11 @@ bool findTarget(const hologram::Snapshot &h, const World &w, const Vec3f &eye, c
     tMax[a] = d[a] != 0 ? (edge - e[a]) / d[a] : INFINITY;
   }
   const Cell head = c, feet{c[0], c[1] - 1, c[2]};  // the player can't place into their own body
+  const SliceFilter filter = makeSliceFilter(*h.structure, h.view);
   float t = 0;  // distance travelled along the ray
   for (int i = 0; i < 64 && t <= kReach + 1; ++i) {
     if (clicked && c == *clicked) return false;
-    const int32_t want = c != head && c != feet ? expectedAt(*h.structure, h.origin, h.view, c) : -1;
+    const int32_t want = c != head && c != feet ? expectedAt(*h.structure, h.origin, h.view, filter, c) : -1;
     if (want >= 0 && w.isAir(c) && canPlaceNow(*h.structure, want, w, c)) {
       out = c;
       return true;
@@ -341,13 +411,13 @@ void say(const std::string &text) {
 // `preferFace` (-1: none) is tried first, for blocks whose facing the game takes from the clicked face.
 // `airFace`: without a support there, air place may click the empty target cell with that same face.
 bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t hand, bool flag, int preferFace = -1,
-             bool airFace = false) {
+             bool airFace = false, bool silent = false) {
   // Clicking an interactable block (barrel, door, lever...) uses it instead of placing, so those supports are left out
   // whenever another support or air place can take the click.
   bool otherSupport = gAirPlace.load(std::memory_order_relaxed);
   for (int f = 0; f < 6 && !otherSupport; ++f) {
     const Cell n{target[0] - kFaceDir[f][0], target[1] - kFaceDir[f][1], target[2] - kFaceDir[f][2]};
-    otherSupport = !w.isAir(n) && !interactable(w, n);
+    otherSupport = !w.isAirOrLiquid(n) && !interactable(w, n);
   }
   // The last pass is air place: click the empty target cell itself, which the game fills since air is
   // replaceable.
@@ -366,10 +436,10 @@ bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t
                               target[2] - kFaceDir[face][2]};
     // Clicking a barrel/chest opens it unless the player sneaks; when sneaking it places with the right facing.
     // Auto-sneak patches ServerPlayer's MoveInputComponent in useItemOn, so on remote servers ask the player to sneak.
-    const bool useSupport = !air && !w.isAir(n) && interactable(w, n);
+    const bool useSupport = !air && !w.isAirOrLiquid(n) && interactable(w, n);
     const bool autoSneak = currentCaps().serverAutoSneak;
-    if (step == 0 && useSupport && !autoSneak) say("Sneak while tapping here");
-    if (!air && (w.isAir(n) || (otherSupport && step > 0 && interactable(w, n)))) continue;
+    if (step == 0 && useSupport && !autoSneak && !silent) say("Sneak while tapping here");
+    if (!air && (w.isAirOrLiquid(n) || (otherSupport && step > 0 && interactable(w, n)))) continue;
     const BlockPos pos{n[0], n[1], n[2]};
     if (useSupport && autoSneak) {
       std::lock_guard lock(gSneakMutex);
@@ -407,7 +477,7 @@ bool placeAt(void *gm, void *player, const World &w, const Cell &target, uint8_t
     return placed;
   }
   noteResult(target, false);
-  say("Nothing to place it against");
+  if (!silent) say("Nothing to place it against");
   return false;
 }
 
@@ -558,19 +628,148 @@ bool selectFromHotbar(void *player, const Wanted &w) {
   return ok;
 }
 
-// Moving a stack between inventory slots has to happen on the in-process server's copy of the inventory, or the server
-// rejects the placement. The tap thread posts a job; the server thread runs it inside the ServerPlayer's own tick.
+// Moving a stack between inventory slots has to happen on the in-process server's copy of the inventory when the client
+// ItemStackRequest path is unavailable, or for own-world shulker box refills. The tap thread posts a job; the server
+// thread runs it inside the ServerPlayer's own tick.
 struct MoveJob {
   std::atomic_int state{0};  // 0 idle, 1 posted
   Wanted w;
   std::array<uintptr_t, 36> snapshot{};  // Item per slot of the local inventory, for the slots in `check`
   uint64_t check = 0;  // slots the job reads (the move's source): the ServerPlayer must hold the same Item there
   bool inject = false;          // creative-inject: conjure `block` into the hotbar instead of moving a stack
+  bool fromShulker = false;     // own-world shulker box refill into an empty hotbar slot
+  int preferTarget = -1;        // preferred empty hotbar slot (0..8), or -1
   const void *block = nullptr;  // the wanted type's default Block
   std::chrono::steady_clock::time_point posted{};
 };
 MoveJob gMove;
 std::atomic<uintptr_t> gMoveFailedFor{0};  // type the last move could not do: later taps fall through to pick-block
+
+bool readPtr(const void *at, uintptr_t &out);
+void freeTag(uintptr_t tag, uintptr_t tvt);
+bool creativeMode(void *player);
+
+uint8_t stackCount(const void *stack) {
+  uint8_t count = 0;
+  return stackHasItem(stack) && safeRead(static_cast<const char *>(stack) + off::ItemStack_count, &count, 1) && count <= 100
+             ? count
+             : 0;
+}
+
+void destroyItemStack(void *stack) {
+  void *vtable = nullptr, *dtor = nullptr;
+  if (stack && safeRead(stack, &vtable, 8) && vtable && safeRead(vtable, &dtor, 8) && dtor)
+    reinterpret_cast<void (*)(void *)>(dtor)(stack);
+}
+
+bool tagIdOf(uintptr_t tag, uint8_t &idOut) {
+  uintptr_t tvt = 0, idFn = 0;
+  if (!tag || !readPtr(reinterpret_cast<void *>(tag), tvt) || !tvt ||
+      !readPtr(reinterpret_cast<void *>(tvt + 0x30), idFn) || !idFn)
+    return false;
+  idOut = reinterpret_cast<uint8_t (*)(void *)>(idFn)(reinterpret_cast<void *>(tag));
+  return true;
+}
+
+// Own worlds only, server thread only: moves one matching stack from a shulker box in the player's inventory into
+// empty hotbar slot `target`, updating target before removing from the shulker copy so no item can be lost or duplicated.
+bool refillFromShulker(const InventoryView &sv, const Wanted &w, int target, SetItemFn setItem) {
+  if (!hasShulkerRefillSigs() || !setItem || target < 0 || target >= 9) return false;
+  if (stackHasItem(itemAt(sv, target))) return false;  // never overwrite an occupied hotbar slot
+
+  int shulkerSlot = -1;
+  int bestEntry = -1;
+  int bestCount = 0;
+
+  for (int slot = 0; slot < 36; ++slot) {
+    if (slot == target) continue;
+    const void *shulker = itemAt(sv, slot);
+    if (stackCount(shulker) != 1 || !detail::isShulkerBoxName(itemName(itemOf(shulker)))) continue;
+    uintptr_t userData = 0;
+    if (!readPtr(static_cast<const char *>(shulker) + off::ItemStack_userData, userData) || !userData) continue;
+    void *listTag = gCompoundTagGetList(reinterpret_cast<void *>(userData), "Items", 5);
+    uint8_t listId = 0, elemType = 0;
+    uintptr_t begin = 0, end = 0;
+    if (!listTag || !tagIdOf(untag(listTag), listId) || listId != 9 ||
+        !safeRead(static_cast<const char *>(listTag) + off::ListTag_type, &elemType, 1) || elemType != 10 ||
+        !readPtr(static_cast<const char *>(listTag) + off::ListTag_begin, begin) ||
+        !readPtr(static_cast<const char *>(listTag) + off::ListTag_end, end) ||
+        !begin || end <= begin || (end - begin) % 8 != 0)
+      continue;
+    const size_t n = (end - begin) / 8;
+    if (n > 64) continue;  // a shulker box has 27 slots; guard against corrupt pointers
+
+    std::vector<int> counts(n, 0);
+    alignas(16) unsigned char probe[off::ItemStack_size + 16];
+    for (size_t i = 0; i < n; ++i) {
+      uintptr_t entry = 0;
+      uint8_t entryId = 0;
+      if (!readPtr(reinterpret_cast<void *>(begin + i * 8), entry) || !tagIdOf(entry, entryId) || entryId != 10) continue;
+      gItemStackDefaultCtor(probe);
+      gItemStackBaseLoad(probe, reinterpret_cast<const void *>(entry));
+      if (stackMatches(probe, w)) counts[i] = stackCount(probe);
+      destroyItemStack(probe);
+    }
+    const int idx = detail::pickBestStackIndex(counts);
+    if (idx >= 0 && counts[static_cast<size_t>(idx)] > bestCount) {
+      bestCount = counts[static_cast<size_t>(idx)];
+      bestEntry = idx;
+      shulkerSlot = slot;
+    }
+  }
+  if (shulkerSlot < 0 || bestEntry < 0 || bestCount <= 0) return false;
+
+  // Deep-copy the shulker stack (gItemStackCopy clones mUserData) so the live inventory is untouched until verified.
+  alignas(16) unsigned char shulkerCopy[off::ItemStack_size + 16];
+  alignas(16) unsigned char extracted[off::ItemStack_size + 16];
+  gItemStackCopy(shulkerCopy, itemAt(sv, shulkerSlot));
+  bool ok = false;
+  uintptr_t copyUserData = 0;
+  if (readPtr(shulkerCopy + off::ItemStack_userData, copyUserData) && copyUserData) {
+    void *listCopy = gCompoundTagGetList(reinterpret_cast<void *>(copyUserData), "Items", 5);
+    uint8_t listId = 0, elemType = 0;
+    uintptr_t begin = 0, end = 0;
+    if (listCopy && tagIdOf(untag(listCopy), listId) && listId == 9 &&
+        safeRead(static_cast<const char *>(listCopy) + off::ListTag_type, &elemType, 1) && elemType == 10 &&
+        readPtr(static_cast<const char *>(listCopy) + off::ListTag_begin, begin) &&
+        readPtr(static_cast<const char *>(listCopy) + off::ListTag_end, end) &&
+        begin && end > begin && (end - begin) % 8 == 0) {
+      const size_t n = (end - begin) / 8;
+      uintptr_t entry = 0;
+      uint8_t entryId = 0;
+      if (static_cast<size_t>(bestEntry) < n &&
+          readPtr(reinterpret_cast<void *>(begin + static_cast<size_t>(bestEntry) * 8), entry) &&
+          tagIdOf(entry, entryId) && entryId == 10) {
+        gItemStackDefaultCtor(extracted);
+        gItemStackBaseLoad(extracted, reinterpret_cast<const void *>(entry));
+        const uint8_t extractedCount = stackCount(extracted);
+        if (stackMatches(extracted, w) && extractedCount > 0 && !stackHasItem(itemAt(sv, target))) {
+          // Remove `bestEntry` from shulkerCopy's ListTag vector and delete the removed CompoundTag via its vtable.
+          auto **arr = reinterpret_cast<void **>(begin);
+          uintptr_t victimVt = 0;
+          readPtr(reinterpret_cast<void *>(entry), victimVt);
+          if (static_cast<size_t>(bestEntry + 1) < n)
+            std::memmove(arr + bestEntry, arr + bestEntry + 1, (n - static_cast<size_t>(bestEntry) - 1) * sizeof(void *));
+          auto **newEnd = arr + (n - 1);
+          std::memcpy(static_cast<char *>(listCopy) + off::ListTag_end, &newEnd, sizeof(newEnd));
+          freeTag(entry, victimVt);
+
+          // Put the extracted stack into the empty hotbar slot first; only update the shulker once target holds it.
+          setItem(sv.container, target, extracted);
+          if (stackMatches(itemAt(sv, target), w) && stackCount(itemAt(sv, target)) == extractedCount) {
+            setItem(sv.container, shulkerSlot, shulkerCopy);
+            trace("EasyPlace: restock {} (x{}) from shulker slot {} -> hotbar slot {} -> ok", shortName(w.label()),
+                  extractedCount, shulkerSlot, target);
+            ok = true;
+          }
+        }
+        destroyItemStack(extracted);
+      }
+    }
+  }
+  destroyItemStack(shulkerCopy);
+  return ok;
+}
 
 // The client's and the server's copy of a slot must give the same value: the item's name (their Item objects differ, and
 // ItemBlockType on an item without a legacy block, like swords or buckets, is not stable between the two).
@@ -597,7 +796,8 @@ void runMoveJob(void *serverPlayer) {
   const auto finish = [&](bool ok) {
     if (!ok) gMoveFailedFor.store(gMove.w.key(), std::memory_order_relaxed);
     else gMoveFailedFor.store(0, std::memory_order_relaxed);
-    trace("EasyPlace: auto-pick {} via {} -> {}", shortName(gMove.w.label()), gMove.inject ? "creative-inject" : "inventory-move",
+    trace("EasyPlace: auto-pick {} via {} -> {}", shortName(gMove.w.label()),
+          gMove.inject ? "creative-inject" : gMove.fromShulker ? "shulker-refill" : "inventory-move",
           ok ? "ok" : "failed");
     gMove.state.store(0, std::memory_order_release);
   };
@@ -615,15 +815,17 @@ void runMoveJob(void *serverPlayer) {
       gMove.state.store(0, std::memory_order_release);
       return;
     }
-  int source = -1, target = -1;
-  if (!gMove.inject)
-    for (int slot = 9; slot < 36 && source < 0; ++slot)
-    if (stackMatches(itemAt(sv, slot), gMove.w)) source = slot;
-  for (int slot = 0; slot < 9 && target < 0; ++slot)
-    if (!stackHasItem(itemAt(sv, slot))) target = slot;
-  if (target < 0 && (!safeRead(static_cast<char *>(sv.inventory) + off::PlayerInventory_selectedSlot, &target, sizeof(target)) ||
-                     target < 0 || target >= 9))
-    target = -1;
+  std::array<bool, 9> hotbarOccupied{};
+  for (int slot = 0; slot < 9; ++slot) hotbarOccupied[static_cast<size_t>(slot)] = stackHasItem(itemAt(sv, slot));
+  int selected = -1;
+  safeRead(static_cast<char *>(sv.inventory) + off::PlayerInventory_selectedSlot, &selected, sizeof(selected));
+  const bool survival = !creativeMode(serverPlayer);
+  int target = -1;
+  if (gMove.preferTarget >= 0 && gMove.preferTarget < 9 && !hotbarOccupied[static_cast<size_t>(gMove.preferTarget)])
+    target = gMove.preferTarget;
+  else
+    target = detail::pickRestockSlot(hotbarOccupied, selected, survival || gMove.fromShulker);
+
   const SetItemFn setItem = setItemOf(sv);
   alignas(16) unsigned char tmp[off::ItemStack_size + 16];
   void *vtable = nullptr, *dtor = nullptr;
@@ -646,7 +848,14 @@ void runMoveJob(void *serverPlayer) {
     }
     return finish(stackMatches(itemAt(sv, target), gMove.w));
   }
+  if (gMove.fromShulker) return finish(refillFromShulker(sv, gMove.w, target, setItem));
+  std::vector<int> mainCounts(27, 0);
+  for (int slot = 9; slot < 36; ++slot)
+    if (stackMatches(itemAt(sv, slot), gMove.w)) mainCounts[static_cast<size_t>(slot - 9)] = stackCount(itemAt(sv, slot));
+  const int bestMain = detail::pickBestStackIndex(mainCounts);
+  const int source = bestMain >= 0 ? bestMain + 9 : -1;
   if (source < 0 || target < 0 || !setItem || !gItemStackCopy) return finish(false);
+  if (survival && stackHasItem(itemAt(sv, target))) return finish(false);  // never overwrite the held item in survival
   gItemStackCopy(tmp, itemAt(sv, target));
   if (!safeRead(tmp, &vtable, 8) || !vtable || !safeRead(vtable, &dtor, 8) || !dtor) return finish(false);  // tmp leaks
   setItem(sv.container, target, itemAt(sv, source));
@@ -1188,16 +1397,23 @@ uint64_t serverTickDetour(void *self, void *a1, void *a2, void *a3) {
 }
 
 // Posts a move of `expected` from the main inventory to the hotbar. True while the move is in flight.
-bool queueMove(const InventoryView &view, const Wanted &w) {
+bool queueMove(const InventoryView &view, const Wanted &w, bool survival, int preferTarget = -1) {
   if (!currentCaps().serverInventoryMove) return false;
   if (!gServerTickOrig.load(std::memory_order_acquire) || !gItemStackCopy || !gItemStackHasItem) return false;
   if (gMoveFailedFor.load(std::memory_order_relaxed) == w.key()) return false;
+  if (survival) {
+    bool hasEmpty = preferTarget >= 0 && preferTarget < 9 && !stackHasItem(itemAt(view, preferTarget));
+    for (int slot = 0; slot < 9 && !hasEmpty; ++slot) hasEmpty = !stackHasItem(itemAt(view, slot));
+    if (!hasEmpty) return false;
+  }
   bool inMain = false;
   for (int slot = 9; slot < 36 && !inMain; ++slot) inMain = stackMatches(itemAt(view, slot), w);
   if (!inMain) return false;
   if (gMove.state.load(std::memory_order_acquire) == 1) return true;
   gMove.w = w;
   gMove.inject = false;
+  gMove.fromShulker = false;
+  gMove.preferTarget = preferTarget;
   gMove.block = nullptr;
   gMove.check = 0;
   for (int slot = 9; slot < 36; ++slot)
@@ -1208,6 +1424,184 @@ bool queueMove(const InventoryView &view, const Wanted &w) {
   gMove.posted = std::chrono::steady_clock::now();
   gMove.state.store(1, std::memory_order_release);
   return true;
+}
+
+// Own worlds only: posts a server-thread refill from a shulker box in the player's inventory into an empty hotbar slot.
+bool queueShulkerRefill(const InventoryView &view, const Wanted &w, int preferTarget = -1) {
+  if (!currentCaps().serverShulkerRefill) return false;
+  if (!gItemStackHasItem) return false;
+  if (gMoveFailedFor.load(std::memory_order_relaxed) == w.key()) return false;
+  bool hasEmpty = preferTarget >= 0 && preferTarget < 9 && !stackHasItem(itemAt(view, preferTarget));
+  for (int slot = 0; slot < 9 && !hasEmpty; ++slot) hasEmpty = !stackHasItem(itemAt(view, slot));
+  if (!hasEmpty) return false;
+
+  uint64_t shulkerMask = 0;
+  std::array<uintptr_t, 36> snap{};
+  for (int slot = 0; slot < 36; ++slot) {
+    if (slot == preferTarget) continue;
+    const void *s = itemAt(view, slot);
+    uintptr_t userData = 0;
+    if (!stackHasItem(s) || !detail::isShulkerBoxName(itemName(itemOf(s))) ||
+        !readPtr(static_cast<const char *>(s) + off::ItemStack_userData, userData) || !userData)
+      continue;
+    snap[slot] = slotType(view, slot);
+    shulkerMask |= uint64_t{1} << slot;
+  }
+  if (shulkerMask == 0) return false;
+  if (gMove.state.load(std::memory_order_acquire) == 1) return true;
+  gMove.w = w;
+  gMove.inject = false;
+  gMove.fromShulker = true;
+  gMove.preferTarget = preferTarget;
+  gMove.block = nullptr;
+  gMove.snapshot = snap;
+  gMove.check = shulkerMask;
+  gMove.posted = std::chrono::steady_clock::now();
+  gMove.state.store(1, std::memory_order_release);
+  return true;
+}
+
+// Normal client-side inventory transfer (works in survival and on remote servers via ItemStackRequestActionPlace).
+// Moves the whole stack from main inventory `srcSlot` (9..35) into empty hotbar slot `dstSlot` (0..8).
+bool clientTransferSlot(void *player, void *blockSource, const InventoryView &view, int srcSlot, int dstSlot,
+                        uintptr_t itemKey) {
+  static thread_local detail::RestockTracker tRestock;
+  if (!currentCaps().clientRestock || !player || !blockSource) return false;
+  if (srcSlot < 9 || srcSlot >= 36 || dstSlot < 0 || dstSlot >= 9) return false;
+  const void *src = itemAt(view, srcSlot);
+  const void *dst = itemAt(view, dstSlot);
+  if (!stackHasItem(src) || stackHasItem(dst)) return false;  // never overwrite an occupied hotbar slot
+  const uint8_t count = stackCount(src);
+  if (count == 0 || count > 64) return false;
+  const int64_t now = nowMs();
+  if (tRestock.inFlight(now, itemKey, dstSlot)) return true;
+
+  void *mgr = netMgrOf(player);
+  if (!mgr) return false;
+  uint8_t enabled = 0;
+  void *curReq = nullptr;
+  void *screenStack = nullptr;
+  size_t screenCount = 0;
+  if (!safeRead(static_cast<char *>(mgr) + off::ItemStackNetManager_enabled, &enabled, 1) || !enabled ||
+      !safeRead(static_cast<char *>(mgr) + off::ItemStackNetManager_currentRequest, &curReq, 8) || curReq != nullptr ||
+      !safeRead(static_cast<char *>(mgr) + off::ItemStackNetManager_screenStack, &screenStack, 8) || !screenStack ||
+      !safeRead(static_cast<char *>(screenStack) + 0x28, &screenCount, sizeof(screenCount)) || screenCount == 0)
+    return false;
+
+  uint32_t runtimeId = 0;
+  if (!safeRead(static_cast<char *>(view.container) + off::Container_runtimeId, &runtimeId, sizeof(runtimeId))) return false;
+
+  FullContainerName combined{};
+  combined.name = off::kCombinedHotbarAndInventoryContainer;
+  ContainerWeakRef weakRef{};
+  weakRef.containerRuntimeId = runtimeId;
+  if (!gInitOpenContainer(mgr, blockSource, &combined, &weakRef)) return false;
+
+  ItemStackRequestSlotInfo srcInfo{}, dstInfo{};
+  srcInfo.container = combined;
+  srcInfo.slot = static_cast<uint8_t>(srcSlot);
+  dstInfo.container = combined;
+  dstInfo.slot = static_cast<uint8_t>(dstSlot);
+  if (!safeRead(static_cast<const char *>(src) + off::ItemStack_netId, srcInfo.netId, sizeof(srcInfo.netId)) ||
+      !safeRead(static_cast<const char *>(dst) + off::ItemStack_netId, dstInfo.netId, sizeof(dstInfo.netId)))
+    return false;
+  int32_t serverId = 0, variantIdx = -1;
+  std::memcpy(&serverId, srcInfo.netId, sizeof(serverId));
+  std::memcpy(&variantIdx, srcInfo.netId + 0x10, sizeof(variantIdx));
+  if (!detail::isValidSourceNetId(variantIdx, serverId)) return false;
+
+  void *action = nullptr;
+  gMakePlaceAction(&action, count, &srcInfo, &dstInfo);
+  if (!action) return false;
+  gBeginRequest(mgr, 0);
+  gAddAction(mgr, &action);
+  const bool accepted = action == nullptr;
+  if (!accepted) {
+    uintptr_t avt = 0;
+    if (readPtr(action, avt)) freeTag(reinterpret_cast<uintptr_t>(action), avt);
+  }
+  gEndRequest(mgr);
+  if (!accepted) return false;
+  gFlushRequests(mgr);
+  tRestock.record(now, itemKey, srcSlot, dstSlot);
+  trace("EasyPlace: client restock slot {} (x{}) -> hotbar slot {}", srcSlot, count, dstSlot);
+  return true;
+}
+
+enum class RestockResult { None, InFlight, FullHotbar };
+
+// Brings a matching stack from main inventory (client ItemStackRequest first, then local server fallback) or,
+// in own worlds when enabled, from a shulker box into an empty hotbar slot. Never overwrites an occupied hotbar slot.
+RestockResult tryRestock(void *player, void *blockSource, const Wanted &w, int preferSlot, bool selectTarget) {
+  if (!gItemStackHasItem) return RestockResult::None;
+  InventoryView view;
+  if (!inventoryView(player, view)) return RestockResult::None;
+  std::array<bool, 9> hotbarOccupied{};
+  for (int slot = 0; slot < 9; ++slot) hotbarOccupied[static_cast<size_t>(slot)] = stackHasItem(itemAt(view, slot));
+  int selected = -1;
+  safeRead(static_cast<char *>(view.inventory) + off::PlayerInventory_selectedSlot, &selected, sizeof(selected));
+  const int target = preferSlot >= 0 && preferSlot < 9 && !hotbarOccupied[static_cast<size_t>(preferSlot)]
+                         ? preferSlot
+                         : detail::pickRestockSlot(hotbarOccupied, selected, true);
+
+  std::vector<int> mainCounts(27, 0);
+  for (int slot = 9; slot < 36; ++slot)
+    if (stackMatches(itemAt(view, slot), w)) mainCounts[static_cast<size_t>(slot - 9)] = stackCount(itemAt(view, slot));
+  const int bestMain = detail::pickBestStackIndex(mainCounts);
+  if (bestMain >= 0) {
+    if (target < 0) return RestockResult::FullHotbar;
+    const int srcSlot = bestMain + 9;
+    const bool survival = !creativeMode(player);
+    if (clientTransferSlot(player, blockSource, view, srcSlot, target, w.key()) ||
+        queueMove(view, w, survival, target)) {
+      if (selectTarget && gSelectSlot && target != selected) gSelectSlot(view.inventory, target, 0);
+      return RestockResult::InFlight;
+    }
+    return RestockResult::None;
+  }
+
+  if (target >= 0 && queueShulkerRefill(view, w, target)) {
+    if (selectTarget && gSelectSlot && target != selected) gSelectSlot(view.inventory, target, 0);
+    return RestockResult::InFlight;
+  }
+  return RestockResult::None;
+}
+
+struct HeldBefore {
+  bool valid = false;
+  int slot = -1;
+  Wanted wanted;
+};
+
+HeldBefore captureHeldBefore(void *player, uint8_t hand) {
+  HeldBefore hb;
+  if (hand != 0 || !player || !gHandItem || !gItemStackHasItem || !gItemBlockType) return hb;
+  if (creativeMode(player)) return hb;
+  InventoryView view;
+  if (!inventoryView(player, view)) return hb;
+  int selected = -1;
+  if (!safeRead(static_cast<char *>(view.inventory) + off::PlayerInventory_selectedSlot, &selected, sizeof(selected)) ||
+      selected < 0 || selected >= 9)
+    return hb;
+  const void *stack = itemAt(view, selected);
+  if (stackCount(stack) == 0) return hb;
+  const std::string name = itemName(itemOf(stack));
+  if (name.empty()) return hb;
+  hb.valid = true;
+  hb.slot = selected;
+  hb.wanted.itemName = name;
+  hb.wanted.block = name;
+  hb.wanted.type = gItemBlockType(stack).blockType;
+  return hb;
+}
+
+void maybeRestockAfterPlace(void *player, void *blockSource, const HeldBefore &before) {
+  if (!before.valid || !gRestock.load(std::memory_order_relaxed)) return;
+  InventoryView view;
+  if (!inventoryView(player, view)) return;
+  if (stackHasItem(itemAt(view, before.slot))) return;  // stack did not run out yet
+  if (tryRestock(player, blockSource, before.wanted, before.slot, false) == RestockResult::InFlight)
+    trace("EasyPlace: restocking {} into hotbar slot {}", shortName(before.wanted.label()), before.slot);
 }
 
 // The default state of a block type: check the known 1.26.70 offset first, falling back to a scan.
@@ -1241,6 +1635,8 @@ bool queueInject(const InventoryView &view, const Wanted &w) {
   }
   gMove.w = w;
   gMove.inject = true;
+  gMove.fromShulker = false;
+  gMove.preferTarget = -1;
   gMove.block = block;
   gMove.check = 0;  // nothing is read from the inventory, so there is nothing to compare
   gMove.posted = std::chrono::steady_clock::now();
@@ -1278,19 +1674,30 @@ bool creativeMode(void *player) {
   return type == 1;
 }
 
-bool autoPick(const Context &ctx, const Wanted &w) {
+bool autoPick(const Context &ctx, const Wanted &w, bool &restocking, bool &hotbarFull) {
   constexpr std::string_view method = "BlockPickRequest";
   const auto failed = [&] {
     trace("EasyPlace: auto-pick {} via {} -> failed", shortName(w.label()), method);
     return false;
   };
-  if (!gPickBlock || !gSelectSlot || !gItemStackHasItem) return failed();
+  if (!gSelectSlot || !gItemStackHasItem) return failed();
   InventoryView view;
   if (!inventoryView(ctx.player, view)) return failed();
   const bool creative = creativeMode(ctx.player);
-  if (creative && queueInject(view, w)) return false;  // creative conjures the item; the next tap finds it in the hotbar
-  if (queueMove(view, w)) return false;  // the server thread does it; the next tap finds the block in the hotbar
-  if (!creative) return false;  // survival: no conjuring, "Hold X"
+  if (creative && queueInject(view, w)) {
+    restocking = true;
+    return false;  // creative conjures the item; the next tap finds it in the hotbar
+  }
+  const RestockResult rr = tryRestock(ctx.player, ctx.world.blockSource, w, -1, true);
+  if (rr == RestockResult::InFlight) {
+    restocking = true;
+    return false;
+  }
+  if (!creative) {
+    if (rr == RestockResult::FullHotbar) hotbarFull = true;
+    return false;  // survival: no conjuring and never overwrite the held item
+  }
+  if (!gPickBlock) return failed();
 
   int empty = -1;
   for (int slot = 0; slot < 9; ++slot)
@@ -1336,35 +1743,55 @@ bool autoPick(const Context &ctx, const Wanted &w) {
 }
 
 // The held block must be the one the structure wants at `target`.
-bool holdingRight(const Context &ctx, const Cell &target, uint8_t hand) {
+bool holdingRight(const Context &ctx, const Cell &target, uint8_t hand, bool silent = false) {
   const std::string &want = ctx.h.structure->palette[expectedAt(*ctx.h.structure, ctx.h.origin, ctx.h.view, target)].name;
   const Wanted w = wantedFor(want);
   if (!w.type) {
     trace("EasyPlace unknown block: '{}'", want);
-    say("Unknown block: " + shortName(want));
+    if (!silent) say("Unknown block: " + shortName(want));
     return false;
   }
   const void *stack = gHandItem(ctx.player, hand);
+  bool restocking = false, hotbarFull = false;
   if (!stackMatches(stack, w) && hand == 0 && gAutoSelect.load(std::memory_order_relaxed) &&
-      (selectFromHotbar(ctx.player, w) || autoPick(ctx, w)))
+      (selectFromHotbar(ctx.player, w) || autoPick(ctx, w, restocking, hotbarFull)))
     stack = gHandItem(ctx.player, hand);
   if (!stackMatches(stack, w)) {
-    say("Hold " + shortName(w.label()));
+    if (silent) return false;  // hands-free scans stay quiet
+    if (restocking) say("Restocking " + shortName(w.label()));
+    else if (hotbarFull) say("Hotbar full: free a slot for " + shortName(w.label()));
+    else say("Hold " + shortName(w.label()));
     return false;
   }
   return true;
 }
 
-// In single-layer view, tell the UI once every block of the layer exists in the world.
+// In single-slice view, tell the UI once every block of the slice exists in the world.
 bool afterPlace(const Context &ctx, bool placed) {
   if (!placed || ctx.h.view.layers != View::Layers::Single || !gLayerDone) return placed;
-  const auto size = viewSize(*ctx.h.structure, ctx.h.view);
-  const int y = ctx.h.origin[1] + ctx.h.view.layer;
-  for (int x = 0; x < size[0]; ++x)
-    for (int z = 0; z < size[2]; ++z) {
-      const Cell c{ctx.h.origin[0] + x, y, ctx.h.origin[2] + z};
-      if (expectedAt(*ctx.h.structure, ctx.h.origin, ctx.h.view, c) >= 0 && ctx.world.isAir(c)) return placed;
-    }
+  const Structure &s = *ctx.h.structure;
+  const auto size = viewSize(s, ctx.h.view);
+  const SliceFilter filter = makeSliceFilter(s, ctx.h.view);
+  int x0 = 0, x1 = size[0], y0 = 0, y1 = size[1], z0 = 0, z1 = size[2];
+  if (ctx.h.view.sliceBy == View::SliceBy::Y) {
+    if (ctx.h.view.layer < 0 || ctx.h.view.layer >= size[1]) return placed;
+    y0 = ctx.h.view.layer;
+    y1 = y0 + 1;
+  } else if (ctx.h.view.sliceBy == View::SliceBy::X) {
+    if (ctx.h.view.layer < 0 || ctx.h.view.layer >= size[0]) return placed;
+    x0 = ctx.h.view.layer;
+    x1 = x0 + 1;
+  } else if (ctx.h.view.sliceBy == View::SliceBy::Z) {
+    if (ctx.h.view.layer < 0 || ctx.h.view.layer >= size[2]) return placed;
+    z0 = ctx.h.view.layer;
+    z1 = z0 + 1;
+  }
+  for (int x = x0; x < x1; ++x)
+    for (int y = y0; y < y1; ++y)
+      for (int z = z0; z < z1; ++z) {
+        const Cell c{ctx.h.origin[0] + x, ctx.h.origin[1] + y, ctx.h.origin[2] + z};
+        if (expectedAt(s, ctx.h.origin, ctx.h.view, filter, c) >= 0 && ctx.world.isAir(c)) return placed;
+      }
   gLayerDone();
   return placed;
 }
@@ -1617,12 +2044,13 @@ void runPaste(void *serverPlayer) {
   void *source = sourceOf(serverPlayer);
   if (!source) return;
   const int64_t sx = gPaste.size[0], sz = gPaste.size[2];
+  const SliceFilter pasteFilter = makeSliceFilter(*gPaste.h.structure, gPaste.h.view);
   for (int n = 0, seen = 0; n < kPastePerTick && seen < kPasteCellsPerTick && gPaste.next < gPaste.total; ++seen, ++gPaste.next) {
     // Bottom layer first, so blocks that need support (torches, rails) find it.
     const int64_t i = gPaste.next;
     const Cell c{gPaste.h.origin[0] + static_cast<int>(i % sx), gPaste.h.origin[1] + static_cast<int>(i / (sx * sz)),
                  gPaste.h.origin[2] + static_cast<int>((i / sx) % sz)};
-    if (expectedAt(*gPaste.h.structure, gPaste.h.origin, gPaste.h.view, c) < 0) continue;
+    if (expectedAt(*gPaste.h.structure, gPaste.h.origin, gPaste.h.view, pasteFilter, c) < 0) continue;
     pasteOne(source, c);
     ++n;
   }
@@ -1636,33 +2064,57 @@ void runPaste(void *serverPlayer) {
   gPaste.h = {};
 }
 
-// Printer: holding the place button fills the nearest ghost blocks in reach whose block the player holds or has in the
-// hotbar, wherever the crosshair points. Each repeat of the button places one block, so it goes at the game's own pace.
-bool printOne(void *gm, const Context &ctx, uint8_t hand, bool flag) {
+// Printer: fills the nearest ghost blocks in reach whose block the player holds or has in the hotbar, wherever the
+// crosshair points. Works when holding the place button, or automatically on client ticks when hands-free is on.
+bool printOne(void *gm, const Context &ctx, uint8_t hand, bool flag, bool handsFree = false) {
+  const auto pol = currentPrinterPolicy();
+  if (!(handsFree ? pol.handsFreeActive : pol.active)) return false;
+  const bool local = localWorld();
+  const int64_t now = nowMs();
+  {
+    std::lock_guard lock(gPrinterMu);
+    if (!gPrinterState.canPlace(now, handsFree, local, pol.minIntervalMs)) return false;
+  }
+
   const Structure &st = *ctx.h.structure;
-  constexpr float kReach = 4.5f;
-  constexpr int r = 5;
+  const float reach = pol.reach;
+  const int r = static_cast<int>(std::ceil(reach));
   const Cell center{static_cast<int>(std::floor(ctx.eye.x)), static_cast<int>(std::floor(ctx.eye.y)),
                     static_cast<int>(std::floor(ctx.eye.z))};
+  const auto size = viewSize(st, ctx.h.view);
+  const int minX = std::max(center[0] - r, ctx.h.origin[0]);
+  const int maxX = std::min(center[0] + r, ctx.h.origin[0] + size[0] - 1);
+  const int minY = std::max(center[1] - r, ctx.h.origin[1]);
+  const int maxY = std::min(center[1] + r, ctx.h.origin[1] + size[1] - 1);
+  const int minZ = std::max(center[2] - r, ctx.h.origin[2]);
+  const int maxZ = std::min(center[2] + r, ctx.h.origin[2] + size[2] - 1);
+  if (minX > maxX || minY > maxY || minZ > maxZ) return false;
+
   const void *held = gHandItem(ctx.player, hand);
   const bool autoSelect = hand == 0 && gAutoSelect.load(std::memory_order_relaxed);
+  const SliceFilter filter = makeSliceFilter(st, ctx.h.view);
   std::unordered_map<int32_t, bool> usable;  // palette index -> held or in the hotbar
   std::vector<std::pair<float, Cell>> spots;
-  for (int y = -r; y <= r; ++y)
-    for (int z = -r; z <= r; ++z)
-      for (int x = -r; x <= r; ++x) {
-        const Cell c{center[0] + x, center[1] + y, center[2] + z};
+  for (int y = minY; y <= maxY; ++y)
+    for (int z = minZ; z <= maxZ; ++z)
+      for (int x = minX; x <= maxX; ++x) {
+        const Cell c{x, y, z};
         const float dx = c[0] + 0.5f - ctx.eye.x, dy = c[1] + 0.5f - ctx.eye.y, dz = c[2] + 0.5f - ctx.eye.z;
         const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 > kReach * kReach) continue;
-        const int32_t idx = expectedAt(st, ctx.h.origin, ctx.h.view, c);
+        if (d2 > reach * reach) continue;
+        const int32_t idx = expectedAt(st, ctx.h.origin, ctx.h.view, filter, c);
         if (idx < 0) continue;
         auto [it, fresh] = usable.try_emplace(idx, false);
         if (fresh) {
           const Wanted w = wantedFor(st.palette[idx].name);
           it->second = w.type && (stackMatches(held, w) || (autoSelect && hotbarSlotWith(ctx.player, w) >= 0));
         }
-        if (!it->second || !ctx.world.isAir(c) || wantsLiquid(ctx, c) || !canPlaceNow(st, idx, ctx.world, c)) continue;
+        if (!it->second) continue;
+        const uintptr_t wt = ctx.world.blockTypeAt(c);
+        const bool worldAir = wt != 0 && wt == untag(ctx.world.airType);
+        const bool worldLiq = isLiquidType(wt);
+        if (!detail::PrinterState::cellReplaceable(worldAir, worldLiq, wantsLiquid(ctx, c), pol.skipLiquids)) continue;
+        if (!canPlaceNow(st, idx, ctx.world, c)) continue;
         // The player's own feet and head: a block there would be refused.
         if (c[0] == center[0] && c[2] == center[2] && (c[1] == center[1] || c[1] == center[1] - 1)) continue;
         spots.emplace_back(d2, c);
@@ -1670,19 +2122,87 @@ bool printOne(void *gm, const Context &ctx, uint8_t hand, bool flag) {
   std::sort(spots.begin(), spots.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
   for (size_t i = 0; i < spots.size() && i < 4; ++i) {
     const Cell &target = spots[i].second;
-    if (!holdingRight(ctx, target, hand)) continue;
+    if (!holdingRight(ctx, target, hand, handsFree)) continue;
+    const HeldBefore before = gRestock.load(std::memory_order_relaxed) ? captureHeldBefore(ctx.player, hand) : HeldBefore{};
     const bool facing = postFacing(ctx, target);
-    const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeFace(ctx, target), faceInAir(ctx, target));
+    const bool placed =
+        placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeFace(ctx, target), faceInAir(ctx, target), handsFree);
     if (placed) {
+      {
+        std::lock_guard lock(gPrinterMu);
+        gPrinterState.notePlaced(now);
+      }
+      gMoveFailedFor.store(0, std::memory_order_relaxed);
       trace("EasyPlace print: placed at {} {} {}", target[0], target[1], target[2]);
       hologram::checkPlaced(target[0], target[1], target[2]);
       queueOrient(ctx, target);
+      maybeRestockAfterPlace(ctx.player, ctx.world.blockSource, before);
       afterPlace(ctx, true);
       return true;
     }
     if (facing) dropFacing(target);
   }
   return false;
+}
+
+// Hands-free Printer tick: runs on the local client GameMode/SurvivalMode tick at normal paced speed.
+void onGameModeTick(void *gm) {
+  if (tInside || !gm) return;
+  const auto pol = currentPrinterPolicy();
+  if (!pol.handsFreeActive) return;
+  const int64_t now = nowMs();
+  {
+    std::lock_guard lock(gPrinterMu);
+    if (!gPrinterState.canScanHandsFree(now, pol.minIntervalMs)) return;
+  }
+  if (!hologram::inWorld()) return;
+  void *player = at<void *>(gm, off::GameMode_player);
+  if (!player || isServerPlayer(player)) return;
+  {
+    std::lock_guard lock(gPrinterMu);
+    gPrinterState.noteHandsFreeScan(now);
+  }
+  Context ctx;
+  if (!context(gm, ctx)) return;
+  printOne(gm, ctx, 0, false, /*handsFree=*/true);
+}
+
+void gameModeTickDetour(void *gm) {
+  GameModeTickFn orig;
+  while (!(orig = gGameModeTickOrig.load(std::memory_order_acquire))) std::this_thread::yield();
+  orig(gm);
+  onGameModeTick(gm);
+}
+
+void survivalModeTickDetour(void *gm) {
+  GameModeTickFn orig;
+  while (!(orig = gSurvivalModeTickOrig.load(std::memory_order_acquire))) std::this_thread::yield();
+  orig(gm);
+  onGameModeTick(gm);
+}
+
+// Breaking a block of the build briefly pauses Printer so it does not immediately put the block back.
+bool destroyBlockDetour(void *gm, const BlockPos *pos, uint8_t face) {
+  DestroyBlockFn orig;
+  while (!(orig = gDestroyOrig.load(std::memory_order_acquire))) std::this_thread::yield();
+  const bool broken = orig(gm, pos, face);
+  if (broken && gm && pos) {
+    void *player = at<void *>(gm, off::GameMode_player);
+    if (player && !isServerPlayer(player)) {
+      const hologram::Snapshot h = hologram::snapshot();
+      if (h.structure) {
+        const Cell c{pos->x, pos->y, pos->z};
+        if (expectedAt(*h.structure, h.origin, h.view, c) >= 0) {
+          std::lock_guard lock(gPrinterMu);
+          gPrinterState.noteBreak(nowMs(), true);
+          trace("EasyPlace print: paused {}ms after breaking build block {} {} {}",
+                detail::PrinterConfig::kBreakPauseMs, c[0], c[1], c[2]);
+        }
+        hologram::checkPlaced(c[0], c[1], c[2]);
+      }
+    }
+  }
+  return broken;
 }
 
 bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag);
@@ -1706,14 +2226,25 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
     capture(stack && stackHasItem(stack) ? itemName(itemOf(stack)) : std::string());
     return false;
   }
+  const auto vanillaPlace = [&] {
+    void *player = gm ? at<void *>(gm, off::GameMode_player) : nullptr;
+    const HeldBefore before =
+        hand == 0 && gRestock.load(std::memory_order_relaxed) ? captureHeldBefore(player, hand) : HeldBefore{};
+    const bool placed = orig(gm, pos, face, hand, flag);
+    if (placed) {
+      gMoveFailedFor.store(0, std::memory_order_relaxed);
+      if (before.valid) maybeRestockAfterPlace(player, sourceOf(player), before);
+    }
+    return placed;
+  };
   Context ctx;
   const bool printing = printerActive();
   if (!(gEnabled.load(std::memory_order_relaxed) || printing) || !gm || !pos || face > 5 || !context(gm, ctx)) {
     trace("EasyPlace build: pass (enabled={} context={})", gEnabled.load(), gm && pos && face <= 5);
-    return orig(gm, pos, face, hand, flag);
+    return vanillaPlace();
   }
   if (printing && printOne(gm, ctx, hand, flag)) return true;
-  if (!gEnabled.load(std::memory_order_relaxed)) return orig(gm, pos, face, hand, flag);
+  if (!gEnabled.load(std::memory_order_relaxed)) return vanillaPlace();
   trace("EasyPlace build: clicked {} {} {} face {} cam {:.1f} {:.1f} {:.1f} dir {:.2f} {:.2f} {:.2f}", pos->x, pos->y,
         pos->z, face, ctx.eye.x, ctx.eye.y, ctx.eye.z, ctx.dir.x, ctx.dir.y, ctx.dir.z);
 
@@ -1723,7 +2254,7 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
   if (!findTarget(ctx.h, ctx.world, ctx.eye, ctx.dir, &clicked, target)) {
     if (expectedAt(*ctx.h.structure, ctx.h.origin, ctx.h.view, normal) < 0) {
       trace("EasyPlace build: no ghost block on the view ray, vanilla placement");
-      return orig(gm, pos, face, hand, flag);
+      return vanillaPlace();
     }
     target = normal;  // aimed straight at a ghost block's spot
   }
@@ -1743,6 +2274,7 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
   }
   trace("EasyPlace build: placing at {} {} {}", target[0], target[1], target[2]);
 
+  const HeldBefore before = gRestock.load(std::memory_order_relaxed) ? captureHeldBefore(ctx.player, hand) : HeldBefore{};
   const int nativeClick = nativeFace(ctx, target);
   const bool facing = postFacing(ctx, target);
   if (target == normal && (nativeClick < 0 || nativeClick == face)) {
@@ -1750,13 +2282,23 @@ bool buildBlockInner(void *gm, const BlockPos *pos, uint8_t face, uint8_t hand, 
     const bool placed = orig(gm, pos, face, hand, flag);
     tInside = false;
     noteResult(target, placed);
-    if (placed) queueOrient(ctx, target);
-    else if (facing) dropFacing(target);
+    if (placed) {
+      gMoveFailedFor.store(0, std::memory_order_relaxed);
+      queueOrient(ctx, target);
+      maybeRestockAfterPlace(ctx.player, ctx.world.blockSource, before);
+    } else if (facing) {
+      dropFacing(target);
+    }
     return afterPlace(ctx, placed);
   }
   const bool placed = placeAt(gm, ctx.player, ctx.world, target, hand, flag, nativeClick, faceInAir(ctx, target));
-  if (placed) queueOrient(ctx, target);
-  else if (facing) dropFacing(target);
+  if (placed) {
+    gMoveFailedFor.store(0, std::memory_order_relaxed);
+    queueOrient(ctx, target);
+    maybeRestockAfterPlace(ctx.player, ctx.world.blockSource, before);
+  } else if (facing) {
+    dropFacing(target);
+  }
   return afterPlace(ctx, placed);
 }
 
@@ -1795,11 +2337,14 @@ bool useItemDetour(void *gm, void *stack, uint32_t flag) {
     return false;
   }
   trace("EasyPlace air: placing at {} {} {}", target[0], target[1], target[2]);
+  const HeldBefore before = gRestock.load(std::memory_order_relaxed) ? captureHeldBefore(ctx.player, 0) : HeldBefore{};
   const bool facing = postFacing(ctx, target);
   const bool placed = placeAt(gm, ctx.player, ctx.world, target, 0, false, nativeFace(ctx, target), faceInAir(ctx, target));
   if (placed) {
+    gMoveFailedFor.store(0, std::memory_order_relaxed);
     hologram::checkPlaced(target[0], target[1], target[2]);
     queueOrient(ctx, target);
+    maybeRestockAfterPlace(ctx.player, ctx.world.blockSource, before);
   } else if (facing) {
     dropFacing(target);
   }
@@ -1808,21 +2353,19 @@ bool useItemDetour(void *gm, void *stack, uint32_t flag) {
 
 // Optional: without a hook, yaw-driven block entities keep the game's own facing (logged as skipped).
 template <size_t N> void hookPlacement(pl::log::Logger &log, const char *name, const char *signature, uintptr_t offset, int bit) {
-  const auto found = pl::memory::resolveSignatures(std::vector<std::string>{signature}, "libminecraftpe.so");
-  const auto it = found.find(signature);
-  if (it == found.end() || !it->second) {
+  const uintptr_t addr = pl::memory::resolveSignature(signature, "libminecraftpe.so");
+  if (!addr) {
     logMessage(log, 'W', "BE-Matica: {} not found, native facing of that block family disabled", name);
     return;
   }
-  void *target = reinterpret_cast<void *>(it->second + offset), *origSlot = nullptr;
-  if (pl::memory::hook(target, reinterpret_cast<void *>(&placementDetour<N>), &origSlot) != 0 || !origSlot) {
+  void *target = reinterpret_cast<void *>(addr + offset);
+  if (pl::memory::hook(target, reinterpret_cast<void *>(&placementDetour<N>), reinterpret_cast<void **>(&gPlacementOrig[N])) != 0) {
     logMessage(log, 'W', "BE-Matica: could not hook {}, native facing of that block family disabled", name);
     return;
   }
-  gPlacementOrig[N].store(reinterpret_cast<PlacementFn>(origSlot), std::memory_order_release);
   gPlacementTarget[N] = target;
   gFacingHooks.fetch_or(bit);
-  logMessage(log, 'I', "BE-Matica: {} at {:#x}", name, it->second + offset);
+  logMessage(log, 'I', "BE-Matica: {} at {:#x}", name, addr + offset);
 }
 
 void installFacingHooks(pl::log::Logger &log) {
@@ -1838,6 +2381,7 @@ bool install(pl::log::Logger &log, std::string &error) {
     void **out;
   };
   void *build = nullptr, *use = nullptr, *serverTick = nullptr, *useOn = nullptr;
+  void *destroyBlock = nullptr, *gmTick = nullptr, *smTick = nullptr;
   const Want wants[] = {
       {"LevelHitResult", sig::LevelHitResult, &gLevel.function},
       {"DimensionIdentity", sig::DimensionIdentity, &gDimension.function},
@@ -1846,6 +2390,9 @@ bool install(pl::log::Logger &log, std::string &error) {
       {"BuildBlock", sig::BuildBlock, &build},
       {"BaseUseItem", sig::BaseUseItem, &use},
       {"UseItemOn", sig::UseItemOn, &useOn},
+      {"DestroyBlock", sig::DestroyBlock, &destroyBlock},
+      {"GameModeTick", sig::GameModeTick, &gmTick},
+      {"SurvivalModeTick", sig::SurvivalModeTick, &smTick},
       {"BlockSourceGetBlock", sig::BlockSourceGetBlock, reinterpret_cast<void **>(&gGetBlock)},
       {"ItemBlockType", sig::ItemBlockType, reinterpret_cast<void **>(&gItemBlockType)},
       {"SelectSlot", sig::SelectSlot, reinterpret_cast<void **>(&gSelectSlot)},
@@ -1855,6 +2402,17 @@ bool install(pl::log::Logger &log, std::string &error) {
       {"ItemStackCopy", sig::ItemStackCopy, reinterpret_cast<void **>(&gItemStackCopy)},
       {"ItemStackFromBlock", sig::ItemStackFromBlock, reinterpret_cast<void **>(&gItemStackFromBlock)},
       {"ItemStackFromName", sig::ItemStackFromName, reinterpret_cast<void **>(&gItemStackFromName)},
+      {"ItemStackNetManagerInitOpenContainer", sig::ItemStackNetManagerInitOpenContainer,
+       reinterpret_cast<void **>(&gInitOpenContainer)},
+      {"ItemStackNetManagerBeginRequest", sig::ItemStackNetManagerBeginRequest,
+       reinterpret_cast<void **>(&gBeginRequest)},
+      {"ItemStackNetManagerAddAction", sig::ItemStackNetManagerAddAction, reinterpret_cast<void **>(&gAddAction)},
+      {"ItemStackNetManagerEndRequest", sig::ItemStackNetManagerEndRequest, reinterpret_cast<void **>(&gEndRequest)},
+      {"ItemStackNetManagerFlush", sig::ItemStackNetManagerFlush, reinterpret_cast<void **>(&gFlushRequests)},
+      {"MakePlaceAction", sig::MakePlaceAction, reinterpret_cast<void **>(&gMakePlaceAction)},
+      {"ItemStackDefaultCtor", sig::ItemStackDefaultCtor, reinterpret_cast<void **>(&gItemStackDefaultCtor)},
+      {"ItemStackBaseLoad", sig::ItemStackBaseLoad, reinterpret_cast<void **>(&gItemStackBaseLoad)},
+      {"CompoundTagGetList", sig::CompoundTagGetList, reinterpret_cast<void **>(&gCompoundTagGetList)},
       {"ServerPlayerTick", sig::ServerPlayerTick, &serverTick},
       {"HandItem", sig::HandItem, reinterpret_cast<void **>(&gHandItem)},
       {"BlockRegistry", sig::BlockRegistry, reinterpret_cast<void **>(&gRegistry)},
@@ -1863,12 +2421,13 @@ bool install(pl::log::Logger &log, std::string &error) {
       {"BlockChangeContext", sig::BlockChangeContext, reinterpret_cast<void **>(&gMakeCtx)},
       {"BlockStateByName", sig::BlockStateByName, reinterpret_cast<void **>(&gStateByName)},
   };
-  std::vector<std::string> sigs;
-  for (const auto &w : wants) sigs.emplace_back(w.sig);
-  auto found = pl::memory::resolveSignatures(sigs, "libminecraftpe.so");
+  // Per-signature resolution avoids receiving a preloader-owned STL container across the DSO boundary.
+  std::unordered_map<std::string, uintptr_t> found;
+  found.reserve(std::size(wants));
+  for (const auto &w : wants) found[w.sig] = pl::memory::resolveSignature(w.sig, "libminecraftpe.so");
   // Another mod that loaded first may have hooked one of our functions: its jump replaced the first 16 bytes. Look again
   // without them (the rest still matches once on 26.60) and hook on top of it.
-  for (void **hooked : {&build, &use, &serverTick, &useOn}) {
+  for (void **hooked : {&build, &use, &serverTick, &useOn, &destroyBlock, &gmTick, &smTick}) {
     const Want &w = *std::find_if(std::begin(wants), std::end(wants), [&](const Want &x) { return x.out == hooked; });
     if (found[w.sig]) continue;
     std::string masked;
@@ -1878,14 +2437,22 @@ bool install(pl::log::Logger &log, std::string &error) {
       masked += (token ? " " : "") + std::string(token < 16 ? "?" : rest.substr(0, space));
       rest = space == std::string_view::npos ? std::string_view{} : rest.substr(space + 1);
     }
-    const std::vector<std::string> one{masked};
-    if (const auto again = pl::memory::resolveSignatures(one, "libminecraftpe.so"); again.count(masked) && again.at(masked)) {
-      found[w.sig] = again.at(masked);
+    if (const uintptr_t addr = pl::memory::resolveSignature(masked, "libminecraftpe.so")) {
+      found[w.sig] = addr;
       logMessage(log, 'I', "BE-Matica: {} was already hooked by another mod, hooking on top of it", w.name);
     }
   }
   for (const auto &w : wants) {
     const auto it = found.find(w.sig);
+    const bool restockSig = w.out == reinterpret_cast<void **>(&gInitOpenContainer) ||
+                            w.out == reinterpret_cast<void **>(&gBeginRequest) ||
+                            w.out == reinterpret_cast<void **>(&gAddAction) ||
+                            w.out == reinterpret_cast<void **>(&gEndRequest) ||
+                            w.out == reinterpret_cast<void **>(&gFlushRequests) ||
+                            w.out == reinterpret_cast<void **>(&gMakePlaceAction);
+    const bool shulkerSig = w.out == reinterpret_cast<void **>(&gItemStackDefaultCtor) ||
+                            w.out == reinterpret_cast<void **>(&gItemStackBaseLoad) ||
+                            w.out == reinterpret_cast<void **>(&gCompoundTagGetList);
     const bool optional = w.out == reinterpret_cast<void **>(&gSelectSlot) ||
                           w.out == reinterpret_cast<void **>(&gItemStackHasItem) ||
                           w.out == reinterpret_cast<void **>(&gPickBlock) ||
@@ -1893,12 +2460,17 @@ bool install(pl::log::Logger &log, std::string &error) {
                           w.out == reinterpret_cast<void **>(&gItemStackCopy) ||
                           w.out == reinterpret_cast<void **>(&gItemStackFromBlock) ||
                           w.out == reinterpret_cast<void **>(&gItemStackFromName) || w.out == &serverTick || w.out == &useOn ||
+                          w.out == &destroyBlock || w.out == &gmTick || w.out == &smTick ||
                           w.out == reinterpret_cast<void **>(&gSetBlock) || w.out == reinterpret_cast<void **>(&gMakeCtx) ||
-                          w.out == reinterpret_cast<void **>(&gStateByName);
+                          w.out == reinterpret_cast<void **>(&gStateByName) || restockSig || shulkerSig;
     if ((it == found.end() || !it->second) && optional) {
       logMessage(log, 'W', "BE-Matica: {} not found, {} disabled", w.name,
                w.out == reinterpret_cast<void **>(&gSelectSlot) ? "auto-select"
                : w.out == &useOn ? "auto-sneak"
+               : restockSig ? "client-restock"
+               : shulkerSig ? "shulker-restock"
+               : w.out == &destroyBlock ? "printer break-pause"
+               : w.out == &gmTick || w.out == &smTick ? "hands-free printer"
                : w.out == reinterpret_cast<void **>(&gSetBlock) || w.out == reinterpret_cast<void **>(&gMakeCtx) ||
                        w.out == reinterpret_cast<void **>(&gStateByName)
                    ? "orientation"
@@ -1912,37 +2484,51 @@ bool install(pl::log::Logger &log, std::string &error) {
     *w.out = reinterpret_cast<void *>(it->second);
     logMessage(log, 'I', "BE-Matica: {} at {:#x}", w.name, it->second);
   }
-  void *origSlot = nullptr;
-  if (pl::memory::hook(build, reinterpret_cast<void *>(&buildBlockDetour), &origSlot) != 0 || !origSlot) {
+  gNetMgr.function = reinterpret_cast<void *>(gInitOpenContainer);
+  if (pl::memory::hook(build, reinterpret_cast<void *>(&buildBlockDetour), reinterpret_cast<void **>(&gBuildOrig)) != 0) {
     error = "could not hook block placement";
     return false;
   }
-  gBuildOrig.store(reinterpret_cast<BuildBlockFn>(origSlot), std::memory_order_release);
   gBuildTarget = build;
-  origSlot = nullptr;
-  if (pl::memory::hook(use, reinterpret_cast<void *>(&useItemDetour), &origSlot) != 0 || !origSlot) {
+  if (pl::memory::hook(use, reinterpret_cast<void *>(&useItemDetour), reinterpret_cast<void **>(&gUseOrig)) != 0) {
     error = "could not hook item use";
     return false;
   }
-  gUseOrig.store(reinterpret_cast<UseItemFn>(origSlot), std::memory_order_release);
   gUseTarget = use;
   installFacingHooks(log);
   if (useOn) {
-    origSlot = nullptr;
-    if (pl::memory::hook(useOn, reinterpret_cast<void *>(&useItemOnDetour), &origSlot) == 0 && origSlot) {
-      gUseOnOrig.store(reinterpret_cast<UseItemOnFn>(origSlot), std::memory_order_release);
+    if (pl::memory::hook(useOn, reinterpret_cast<void *>(&useItemOnDetour), reinterpret_cast<void **>(&gUseOnOrig)) == 0) {
       gUseOnTarget = useOn;
     } else {
       logMessage(log, 'W', "BE-Matica: could not hook UseItemOn, auto-sneak disabled");
     }
   }
   if (serverTick) {
-    origSlot = nullptr;
-    if (pl::memory::hook(serverTick, reinterpret_cast<void *>(&serverTickDetour), &origSlot) == 0 && origSlot) {
-      gServerTickOrig.store(reinterpret_cast<ServerTickFn>(origSlot), std::memory_order_release);
+    if (pl::memory::hook(serverTick, reinterpret_cast<void *>(&serverTickDetour), reinterpret_cast<void **>(&gServerTickOrig)) == 0) {
       gServerTickTarget = serverTick;
     } else {
       logMessage(log, 'W', "BE-Matica: could not hook ServerPlayerTick, inventory-move disabled");
+    }
+  }
+  if (destroyBlock) {
+    if (pl::memory::hook(destroyBlock, reinterpret_cast<void *>(&destroyBlockDetour), reinterpret_cast<void **>(&gDestroyOrig)) == 0) {
+      gDestroyTarget = destroyBlock;
+    } else {
+      logMessage(log, 'W', "BE-Matica: could not hook DestroyBlock, printer break-pause disabled");
+    }
+  }
+  if (gmTick) {
+    if (pl::memory::hook(gmTick, reinterpret_cast<void *>(&gameModeTickDetour), reinterpret_cast<void **>(&gGameModeTickOrig)) == 0) {
+      gGameModeTickTarget = gmTick;
+    } else {
+      logMessage(log, 'W', "BE-Matica: could not hook GameModeTick, creative hands-free printer disabled");
+    }
+  }
+  if (smTick) {
+    if (pl::memory::hook(smTick, reinterpret_cast<void *>(&survivalModeTickDetour), reinterpret_cast<void **>(&gSurvivalModeTickOrig)) == 0) {
+      gSurvivalModeTickTarget = smTick;
+    } else {
+      logMessage(log, 'W', "BE-Matica: could not hook SurvivalModeTick, survival hands-free printer disabled");
     }
   }
   return true;
@@ -1971,6 +2557,12 @@ void uninstall() {
   gServerTickTarget = nullptr;
   if (gUseOnTarget) pl::memory::unhook(gUseOnTarget, reinterpret_cast<void *>(&useItemOnDetour));
   gUseOnTarget = nullptr;
+  if (gDestroyTarget) pl::memory::unhook(gDestroyTarget, reinterpret_cast<void *>(&destroyBlockDetour));
+  gDestroyTarget = nullptr;
+  if (gGameModeTickTarget) pl::memory::unhook(gGameModeTickTarget, reinterpret_cast<void *>(&gameModeTickDetour));
+  gGameModeTickTarget = nullptr;
+  if (gSurvivalModeTickTarget) pl::memory::unhook(gSurvivalModeTickTarget, reinterpret_cast<void *>(&survivalModeTickDetour));
+  gSurvivalModeTickTarget = nullptr;
   const std::array<void *, 3> detours{reinterpret_cast<void *>(&placementDetour<0>), reinterpret_cast<void *>(&placementDetour<1>),
                                       reinterpret_cast<void *>(&placementDetour<2>)};
   for (size_t i = 0; i < gPlacementTarget.size(); ++i) {
@@ -1988,6 +2580,8 @@ void captureHeldOnce(std::function<void(const std::string &)> done) {
 }
 
 void setAutoSelect(bool on) { gAutoSelect = on; }
+void setRestock(bool on) { gRestock = on; }
+void setRestockFromShulkers(bool on) { gRestockShulker = on; }
 const void *blockWithStates(const BlockState &bs, const View &view) {
   if (!gLookup || !gRegistry) return nullptr;
   const void *type = blockTypeOf(bs.name);
@@ -2068,8 +2662,25 @@ bool inventoryCounts(const void *levelRenderer, std::map<std::string, size_t> &o
   return true;
 }
 
-void setPrinter(bool on) { gPrinter = on; }
+void setPrinter(bool on) {
+  gPrinter = on;
+  if (!on) {
+    std::lock_guard lock(gPrinterMu);
+    gPrinterState.reset();
+  }
+}
 void setPrinterOnServers(bool on) { gPrinterServers = on; }
+void setPrinterHandsFree(bool on) {
+  gPrinterHandsFree = on;
+  if (!on) {
+    std::lock_guard lock(gPrinterMu);
+    gPrinterState.reset();
+  }
+}
+void setPrinterRadius(int blocks) {
+  gPrinterRadius = std::clamp(blocks, detail::PrinterConfig::kMinRadius, detail::PrinterConfig::kLocalMaxRadius);
+}
+void setPrinterSkipLiquids(bool on) { gPrinterSkipLiquids = on; }
 void paste() {
   if (!currentCaps().serverPaste) {
     say("Paste works in singleplayer or your own world only");

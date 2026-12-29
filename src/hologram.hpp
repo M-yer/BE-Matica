@@ -1,6 +1,7 @@
 #pragma once
 
 #include "capture.hpp"
+#include "guides.hpp"
 #include "mcstructure.hpp"
 #include "mesh.hpp"
 #include "verify.hpp"
@@ -44,6 +45,7 @@ void setVisible(bool visible);
 void setOpacity(float alpha);  // 0..1
 void setOutlines(bool on);     // light blue edges on every ghost block
 void setFill(bool on);         // tinted faces on every ghost block
+void setGuides(const guides::Settings &guides);
 // Build verifier: built cells that differ from the structure get a translucent marker with an outline (red wrong block,
 // yellow wrong orientation, magenta block where the structure wants air). Off, only same-block cells count as built.
 struct VerifySettings {

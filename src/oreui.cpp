@@ -1,5 +1,6 @@
 #include "oreui.hpp"
 
+#include "i18n.hpp"
 #include "../vendor/leviddui/LeviDDUI.h"
 
 #include <dlfcn.h>
@@ -92,7 +93,7 @@ Page buildPage(const std::string &schemaJson, const std::string &category) {
       if (n.contains("current_value")) values[str(n, "key")] = str(n, "current_value");
     for (const auto &c : schema.value("categories", json::array()))
       if (str(c, "id") == category) title = str(c, "title");
-    controls.push_back({{"type", "button"}, {"id", kBack}, {"label", "< Back"}});
+    controls.push_back({{"type", "button"}, {"id", kBack}, {"label", i18n::tr("< Back")}});
     std::string section;
     for (const auto &n : nodes) {
       if (str(n, "category") != category || !visible(n, values)) continue;

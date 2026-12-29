@@ -30,6 +30,17 @@ std::uintmax_t availableMemory();
 std::vector<std::filesystem::path> findStructures(const std::vector<std::filesystem::path> &dirs,
                                                   std::vector<std::filesystem::path> *unreadable = nullptr);
 
+// File management, only for structure files (.mcstructure/.litematic) that really sit inside one of `roots`: no ".." or
+// symlinks in the way, and the file itself is no symlink. All three return false with a reason in `error`.
+// `canonical` gets the resolved path of the file.
+bool checkStructurePath(const std::filesystem::path &file, const std::vector<std::filesystem::path> &roots,
+                        std::filesystem::path &canonical, std::string &error);
+// `newName` is a bare file name; a missing extension gets the old one. Never overwrites. `renamed` gets the new path.
+bool renameStructure(const std::filesystem::path &file, const std::string &newName,
+                     const std::vector<std::filesystem::path> &roots, std::filesystem::path &renamed, std::string &error);
+bool deleteStructure(const std::filesystem::path &file, const std::vector<std::filesystem::path> &roots,
+                     std::string &error);
+
 // Reads a .mcstructure, or converts a .litematic in memory. `maxMemoryBytes` overrides the /proc/meminfo budget (0 = auto).
 bool loadStructureFile(const std::filesystem::path &file, Structure &out, std::string &error,
                        size_t maxMemoryBytes = 0);

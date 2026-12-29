@@ -24,8 +24,16 @@ struct BlockModel {
   std::array<std::string, 6> carried;  // the "carried_textures" (held-item look), empty when the block has none
 };
 
+// A cuboid read from a pack geometry file. Coordinates and UVs are in model pixels.
+struct GeometryCube {
+  std::array<float, 3> origin{}, size{}, pivot{}, rotation{};
+  std::array<float, 2> uv{};
+  float inflate = 0, mirror = 0;
+};
+
 // Our own texture atlas, built at run time from the textures of the installed game (nothing from it is shipped).
 struct TextureAtlas {
+  std::unordered_map<std::string, std::vector<GeometryCube>> geometry;
   std::string stamp;  // identifies the game build the atlas was made from
   int width = 0, height = 0;
   std::vector<uint8_t> rgba;                             // width * height * 4

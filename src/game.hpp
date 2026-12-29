@@ -43,6 +43,19 @@ constexpr const char *BaseUseItem =
 constexpr const char *UseItemOn =
     "FD 7B BA A9 FC 6F 01 A9 FA 67 02 A9 F8 5F 03 A9 F6 57 04 A9 F4 4F 05 A9 FD 03 00 91 FF 03 15 D1 E7 2B 00 B9 F4 03 "
     "00 AA";
+// GameMode::destroyBlock(const BlockPos&, uchar face) (GameMode vtable slot 0x18; SurvivalMode tail-calls it).
+// Unique (full and masked-16) in 1.26.70.3 (0xf99ce80) and 1.26.71.1 (0xf9c30d4).
+constexpr const char *DestroyBlock =
+    "FF 03 02 D1 FD 7B 04 A9 F8 5F 05 A9 F6 57 06 A9 F4 4F 07 A9 FD 03 01 91 58 D0 3B D5 F3 03 00 AA F4 03 02 2A 08 17 "
+    "40 F9 F5 03 01 AA A8 83 1F F8 00 04 40 F9 ? ? ? ? 76 06 40 F9 F7 03 00 AA";
+// GameMode::tick() (vtable slot 0x50, used in creative). Unique (full and masked-16) in 1.26.70.3 (0xf9a03dc) and 1.26.71.1 (0xf9c6630).
+constexpr const char *GameModeTick =
+    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA 00 5C 40 F9 08 00 40 F9 08 11 40 F9 00 01 3F D6 60 26 40 BD 60 22 "
+    "00 BD F3 0B 40 F9 FD 7B C2 A8 C0 03 5F D6";
+// SurvivalMode::tick() (vtable slot 0x50, inlines GameMode::tick). Unique (full and masked-16) in 1.26.70.3 (0xf9a0dd0) and 1.26.71.1 (0xf9c7024).
+constexpr const char *SurvivalModeTick =
+    "FF 83 03 D1 FD 7B 0A A9 F7 5B 00 F9 F6 57 0C A9 F4 4F 0D A9 FD 83 02 91 55 D0 3B D5 F3 03 00 AA A8 16 40 F9 A8 83 "
+    "1F F8 00 5C 40 F9 08 00 40 F9 08 11 40 F9 00 01 3F D6 60 26 40 BD 68 22 43 39 60 22 00 BD";
 // BlockSource::getBlock(const BlockPos&)
 constexpr const char *BlockSourceGetBlock =
     "FF 03 01 D1 FD 7B 01 A9 F6 57 02 A9 F4 4F 03 A9 FD 43 00 91 56 D0 3B D5 C8 16 40 F9 E8 07 00 F9 28 04 40 B9 09 84 "
@@ -183,6 +196,78 @@ constexpr const char *PlayerInventoryIdentity =
     "FF 43 01 D1 FD 7B 01 A9 F7 13 00 F9 F6 57 03 A9 F4 4F 04 A9 FD 43 00 91 55 D0 3B D5 F3 03 00 AA A8 16 40 F9 E8 07 00 F9 ? ? ? ? ? ? ? ? 00 70 40 F9";
 constexpr const char *InventorySetItem =
     "08 00 40 F9 E3 03 1F 2A 04 39 40 F9 80 00 1F D6 FD 7B BA A9 FC 6F 01 A9 FA 67 02 A9 F8 5F 03 A9 F6 57 04 A9 F4 4F 05 A9 FD 03 00 91 FF 43 11 D1";
+
+// Restock (client ItemStackRequest via ItemStackNetManagerClient; each verified 1/1 unique on 1.26.70.3 and 1.26.71.1).
+// ItemStackNetManagerClient::initOpenContainer(BlockSource&, const FullContainerName&, const ContainerWeakRef&)
+// Also uniquely identifies ItemStackNetManagerClient's vtable at slot 0x40 (1 ref in .rela.dyn).
+constexpr const char *ItemStackNetManagerInitOpenContainer =
+    "FF 83 05 D1 FD 7B 10 A9 FC 6F 11 A9 FA 67 12 A9 F8 5F 13 A9 F6 57 14 A9 F4 4F 15 A9 FD 03 04 91 5C D0 3B D5 F6 03 "
+    "03 AA F4 03 02 AA 88 17 40 F9";
+// ItemStackNetManagerClient::_beginRequest(uint8_t)
+constexpr const char *ItemStackNetManagerBeginRequest =
+    "FF 83 01 D1 FD 7B 03 A9 F6 57 04 A9 F4 4F 05 A9 FD C3 00 91 54 D0 3B D5 F3 03 00 AA 88 16 40 F9 A8 83 1F F8 08 1C "
+    "40 F9";
+// ItemStackNetManagerClient::addRequestAction(std::unique_ptr<ItemStackRequestAction>&)
+constexpr const char *ItemStackNetManagerAddAction =
+    "FF 83 03 D1 FD 7B 09 A9 FA 67 0A A9 F8 5F 0B A9 F6 57 0C A9 F4 4F 0D A9 FD 43 02 91 57 D0 3B D5 F3 03 01 AA F4 03 "
+    "00 AA";
+// ItemStackNetManagerClient::_endRequest wrapper: closes the active request and queues it into mPendingRequests (+0x68).
+constexpr const char *ItemStackNetManagerEndRequest =
+    "FF 43 01 D1 FD 7B 02 A9 F5 1B 00 F9 F4 4F 04 A9 FD 83 00 91 54 D0 3B D5 F3 03 00 AA 88 16 40 F9 A8 83 1F F8 E8 43 "
+    "00 91";
+// ItemStackNetManagerClient::flushPendingRequests(): builds ItemStackRequestPacket and sends via Player::sendNetworkPacket.
+constexpr const char *ItemStackNetManagerFlush =
+    "FF C3 02 D1 FD 7B 07 A9 F7 43 00 F9 F6 57 09 A9 F4 4F 0A A9 FD C3 01 91 56 D0 3B D5 C8 16 40 F9 A8 83 1F F8 08 34 "
+    "40 F9";
+// Allocates and constructs std::unique_ptr<ItemStackRequestActionPlace>(amount, src, dst) using the game's operator new.
+constexpr const char *MakePlaceAction =
+    "FD 7B BC A9 F7 0B 00 F9 F6 57 02 A9 F4 4F 03 A9 FD 03 00 91 F3 03 00 AA 00 0C 80 52 F5 03 03 AA F6 03 02 AA F7 03 "
+    "01 2A ? ? ? ? F4 03 00 AA E1 03 17 2A E2 03 16 AA E3 03 15 AA ? ? ? ? 74 02 00 F9 F4 4F 43 A9 F7 0B 40 F9 F6 57 42 "
+    "A9 FD 7B C4 A8 C0 03 5F D6 F3 03 00 AA E0 03 14 AA ? ? ? ? E0 03 13 AA ? ? ? ? FD 7B BC A9 F7 0B 00 F9 F6 57 02 A9 "
+    "F4 4F 03 A9 FD 03 00 91 F3 03 00 AA 00 0C 80 52";
+
+// Shulker box refill (own worlds only; each verified 1/1 unique on 1.26.70.3 and 1.26.71.1).
+// ItemStack::ItemStack(): default-constructs an empty 0x98-byte ItemStack in place.
+constexpr const char *ItemStackDefaultCtor =
+    "FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA EA F8 FF 97 ? ? ? ? ? ? ? ? 68 06 08 F8 E0 03 13 AA F3 0B 40 F9 FD "
+    "7B C2 A8 ? ? ? ? FD 7B BE A9 F3 0B 00 F9 FD 03 00 91 F3 03 00 AA 28 F9 FF 97";
+// ItemStackBase::load(const CompoundTag&): populates an ItemStack from a saved item NBT CompoundTag.
+constexpr const char *ItemStackBaseLoad =
+    "FF 03 04 D1 FD 7B 0A A9 FC 6F 0B A9 FA 67 0C A9 F8 5F 0D A9 F6 57 0E A9 F4 4F 0F A9 FD 83 02 91 5B D0 3B D5 F4 03 "
+    "01 AA";
+// CompoundTag::getList(std::string_view key): returns mutable ListTag* (or nullptr if absent or not Tag::List).
+constexpr const char *CompoundTagGetList =
+    "FF 03 01 D1 FD 7B 02 A9 F4 4F 03 A9 FD 83 00 91 54 D0 3B D5 F3 03 00 AA 00 20 00 91 88 16 40 F9 A8 83 1F F8 E1 8B "
+    "00 A9 E1 23 00 91 ? ? ? ? 68 42 00 91 1F 01 00 EB ? ? ? ? 08 60 40 B9 09 E0 00 91 1F 25 00 71 20 01 9F 9A 88 16 40 "
+    "F9 A9 83 5F F8 1F 01 09 EB ? ? ? ? F4 4F 43 A9 FD 7B 42 A9 FF 03 01 91 C0 03 5F D6 E0 03 1F AA 88 16 40 F9 A9 83 5F "
+    "F8 1F 01 09 EB ? ? ? ? ? ? ? ? FF 03 01 D1 FD 7B 02 A9 F4 4F 03 A9 FD 83 00 91 54 D0 3B D5";
+// Command building (each signature verified 1/1 unique on 1.26.70.3 and 1.26.71.1).
+// Player::getCommandPermissionLevel(): reads AbilitiesComponent (0x68b75d48) and returns uint8 CommandPermissionLevel
+// (0 Any, 1 GameDirectors/operator, 2 Admin, 3 Host, 4 Owner). Preceded by the sibling epilogue; offset +0x20.
+constexpr const char *PlayerCommandPermissionLevel =
+    "1F 01 09 EB ? ? ? ? F4 4F 45 A9 F5 23 40 F9 FD 7B 43 A9 FF 83 01 91 C0 03 5F D6 ? ? ? ? FD 7B BF A9 FD 03 00 91 "
+    "09 08 40 F9 0A A9 8B 52 EA 16 AD 72 2B A1 43 A9 08 01 0B CB 08 FD 43 D3 08 05 00 51 0C 01 0A 8A 08 18 40 B9 6B "
+    "0D 0C 8B 2C 29 40 F9 6B 01 40 F9";
+constexpr uintptr_t PlayerCommandPermissionLevelOffset = 0x20;
+// Level::hasCommandsEnabled(): Level vtable slot 0x148 (shared across ClientLevel, ServerLevel, Level).
+constexpr const char *LevelHasCommandsEnabled =
+    "FD 7B BF A9 FD 03 00 91 08 00 40 F9 08 BD 42 F9 00 01 3F D6 FD 7B C1 A8 ? ? ? ? FD 7B BF A9 FD 03 00 91 08 00 "
+    "40 F9 08 BD 42 F9 00 01 3F D6 FD 7B C1 A8 ? ? ? ? FD 7B BE A9 F3 0B 00 F9";
+// Level::getPacketSender(): Level vtable slot 0xA48 (shared across ClientLevel, ServerLevel, Level).
+constexpr const char *LevelGetPacketSender =
+    "08 14 40 F9 ? ? ? ? 08 01 40 39 ? ? ? ? 00 1C 40 F9 C0 03 5F D6 ? ? ? ? C9 1B 98 52 ? ? ? ? A9 D5 BB 72 09 01 "
+    "00 B9 00 1C 40 F9 C0 03 5F D6 FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 F3 03 08 AA 09 00 41 F9";
+// CommandRequestPacket::CommandRequestPacket(CommandRequestPacketPayload&&): constructs a 0x8C-byte packet in place.
+constexpr const char *CommandRequestPacketCtor =
+    "FD 7B BE A9 F4 4F 01 A9 FD 03 00 91 ? ? ? ? 1F 20 00 79 F4 03 01 AA ? ? ? ? ? ? ? ? ? ? ? ? 1F FC 01 A9 F3 03 "
+    "00 AA 00 04 00 FD 1F 28 00 B9 08 00 00 F9 28 08 40 F9 20 00 C0 3D 08 20 00 F9 00 0C 80 3D 3F FC 00 A9 3F 84 01 "
+    "F8 00 20 01 91 ? ? ? ? 88 52 41 39 89 52 40 B9 68 12 02 39 A8 00 80 52 69 82 00 B9 68 8A 00 B9";
+// MinecraftCommands::handleOutput(const CommandOrigin&, const CommandOutput&): fires on the client when a
+// CommandOutputPacket arrives from a remote server, and on the local server thread in singleplayer/host worlds.
+constexpr const char *HandleCommandOutput =
+    "FF C3 06 D1 FD 7B 16 A9 FC BB 00 F9 F8 5F 18 A9 F6 57 19 A9 F4 4F 1A A9 FD 83 05 91 58 D0 3B D5 F5 03 00 AA E0 "
+    "03 01 AA 08 17 40 F9 F3 03 02 AA F4 03 01 AA A8 83 1F F8 28 00 40 F9 08 59 40 F9 00 01 3F D6 A9 06 40 F9 F6 03 "
+    "00 AA 28 01 40 F9 E0 03 09 AA 0A 0D 40 F9";
 }  // namespace sig
 
 namespace off {
@@ -227,7 +312,19 @@ constexpr unsigned PlayerInventory_container = 0xB8;  // selectSlot reads it for
 constexpr unsigned Container_vtGetItem = 0x40;  // vtable byte offset: ItemStack* getItem(int slot)
 constexpr unsigned Container_vtSetItem = 0x68;  // vtable byte offset: setItem(int slot, const ItemStack&); Inventory's is a thunk to setItemWithForceBalance
 constexpr size_t ItemStack_size = 0x98;
-constexpr unsigned ItemStack_item = 0x8;  // ItemStackBase: pointer to a holder whose first word is the Item*
+constexpr unsigned ItemStack_item = 0x8;      // ItemStackBase: pointer to a holder whose first word is the Item*
+constexpr unsigned ItemStack_userData = 0x10; // ItemStackBase: std::unique_ptr<CompoundTag> mUserData
+constexpr unsigned ItemStack_netId = 0x80;    // ItemStack: ItemStackNetIdVariant (24 bytes; variant index at +0x10)
+constexpr unsigned Container_runtimeId = 0x138; // Container::getContainerRuntimeId() -> uint32_t
+constexpr unsigned Player_itemStackNetManager = 0xA38; // seed for VirtualIdentity{0x40, initOpenContainer}
+constexpr unsigned ItemStackNetManager_enabled = 0x8;       // bool mIsEnabled
+constexpr unsigned ItemStackNetManager_screenStack = 0x38;  // std::deque* mScreenStack (size at +0x28)
+constexpr unsigned ItemStackNetManager_currentRequest = 0x60; // std::unique_ptr<ItemStackRequestData>
+constexpr unsigned ItemStackNetManager_vtInitOpenContainer = 0x40;
+constexpr unsigned ListTag_begin = 0x8;  // std::vector<std::unique_ptr<Tag>> begin
+constexpr unsigned ListTag_end = 0x10;   // std::vector<std::unique_ptr<Tag>> end
+constexpr unsigned ListTag_type = 0x20;  // uint8_t mType (Tag::Type::Compound == 10)
+constexpr uint8_t kCombinedHotbarAndInventoryContainer = 12; // ContainerEnumName::CombinedHotbarAndInventoryContainer (slots 0..35)
 // Textured hologram (Android arm64)
 constexpr unsigned LevelRenderer_clientInstance = 0x3D8;   // RenderLevel: ldr x22,[x0,#0x3d8]; it is ClientInstance (vtable slot 0x278 / BaseActorRenderContext ctor arg)
 constexpr unsigned LevelRenderer_atlasTexture = 0x1B8;     // TexturePtr "atlas.terrain" (written in the LevelRenderer ctor at lib+0xb7936f0)
@@ -241,6 +338,16 @@ constexpr unsigned ItemInHandRenderer_matAlphaColoredBlock = 0xB8; // "item_in_h
 constexpr unsigned ItemInHandRenderer_matAlphaOneSidedBlock = 0xD8;        // "entity_alphatest_one_sided"
 constexpr unsigned ItemInHandRenderer_matAlphaOneSidedColoredBlock = 0xE8; // "item_in_hand_entity_alphatest_one_sided_color"
 constexpr unsigned Mesh_maxSize = 0x270;  // renderMeshImmediately keeps a Mesh in a 0x270-byte frame; reads fields up to +0x250
+// Command building (verified identical on 1.26.70.3 and 1.26.71.1)
+constexpr unsigned Level_vtGetPrimaryLocalPlayer = 0x270;  // Player* getPrimaryLocalPlayer()
+constexpr unsigned PacketSender_vtSendToServer = 0x18;     // void sendToServer(Packet&)
+constexpr unsigned CommandOrigin_uuid = 0x8;               // uint64_t[2] mUuid
+constexpr unsigned CommandOutput_messages = 0x10;          // std::vector<CommandOutputMessage> (begin, end)
+constexpr unsigned CommandOutput_successCount = 0x28;      // int32_t mSuccessCount
+constexpr unsigned CommandOutputMessage_size = 0x58;       // stride of CommandOutputMessage
+constexpr unsigned CommandOutputMessage_type = 0x0;        // uint32_t (0 = Success, 1 = Error)
+constexpr unsigned CommandOutputMessage_id = 0x8;          // std::string mMessageId (libc++ SSO)
+constexpr int32_t kCurrentCommandVersion = 57;             // 0x39 on 1.26.70.3 and 1.26.71.1
 }  // namespace off
 
 enum Primitive : int { QuadList = 1, LineList = 4 };
@@ -279,6 +386,8 @@ static_assert(offsetof(HashedString, alternative) == 0x20 && sizeof(HashedString
 
 using BuildBlockFn = bool (*)(void *gameMode, const BlockPos *pos, uint8_t face, uint8_t hand, bool flag);
 using UseItemFn = bool (*)(void *gameMode, void *itemStack, uint32_t flag);
+using DestroyBlockFn = bool (*)(void *gameMode, const BlockPos *pos, uint8_t face);
+using GameModeTickFn = void (*)(void *gameMode);
 struct InteractionResult {
   uint64_t a, b;  // passed through untouched; a 16-byte struct keeps both x0 and x1
 };
@@ -291,6 +400,44 @@ using ItemStackHasItemFn = bool (*)(const void *itemStack);
 using ItemStackCopyFn = void *(*)(void *dst, const void *src);
 using ItemStackFromBlockFn = void *(*)(void *dst, const void *block, int count, const void *tag);
 using ItemStackFromNameFn = void *(*)(void *dst, const char *name, size_t len, int count, int aux, const void *tag);
+using ItemStackDefaultCtorFn = void *(*)(void *dst);
+using ItemStackBaseLoadFn = void (*)(void *itemStack, const void *compoundTag);
+using CompoundTagGetListFn = void *(*)(void *compoundTag, const char *key, size_t len);
+struct FullContainerName {
+  uint8_t name = 0;
+  uint8_t pad0[3]{};
+  uint32_t dynamicId = 0;
+  uint8_t hasDynamicId = 0;
+  uint8_t pad1[3]{};
+};
+static_assert(sizeof(FullContainerName) == 12);
+struct ContainerWeakRef {
+  int64_t actorUniqueId = -1;
+  int32_t blockPos[3]{};
+  uint32_t pad0 = 0;
+  uint32_t containerRuntimeId = 0;
+  uint32_t pad1 = 0;
+  void *weakObj = nullptr;
+  void *weakCtrl = nullptr;
+};
+static_assert(offsetof(ContainerWeakRef, containerRuntimeId) == 0x18 && sizeof(ContainerWeakRef) == 0x30);
+struct ItemStackRequestSlotInfo {
+  FullContainerName container;
+  uint8_t slot = 0;
+  uint8_t pad[3]{};
+  alignas(8) uint8_t netId[24]{};
+};
+static_assert(offsetof(ItemStackRequestSlotInfo, slot) == 0x0C &&
+              offsetof(ItemStackRequestSlotInfo, netId) == 0x10 &&
+              sizeof(ItemStackRequestSlotInfo) == 0x28);
+using InitOpenContainerFn = void *(*)(void *netMgr, void *blockSource, const FullContainerName *name,
+                                      const ContainerWeakRef *ref);
+using BeginRequestFn = void (*)(void *netMgr, uint8_t mode);
+using AddRequestActionFn = void (*)(void *netMgr, void **uniqueAction);
+using EndRequestFn = void (*)(void *netMgr);
+using FlushRequestsFn = void (*)(void *netMgr);
+using MakePlaceActionFn = void (*)(void **outUniqueAction, uint8_t amount, const ItemStackRequestSlotInfo *src,
+                                   const ItemStackRequestSlotInfo *dst);
 using ServerTickFn = uint64_t (*)(void *serverPlayer, void *a1, void *a2, void *a3);
 using SetItemFn = void (*)(void *container, int slot, const void *itemStack);
 using PlayerGameTypeFn = int (*)(void *player);
@@ -331,5 +478,13 @@ using MaterialGetFn = MaterialPtr (*)(void *group, const HashedString &name);
 
 using MeshRenderFn = void (*)(void *mesh, void *context, void *material, uint64_t a3, uint64_t a4, void *textures,
                               void *a6, void *a7);
+
+using CommandPermLevelFn = uint8_t (*)(const void *player);
+using LevelHasCommandsFn = bool (*)(const void *level);
+using LevelPacketSenderFn = void *(*)(const void *level);
+using CommandRequestPacketCtorFn = void *(*)(void *packetBuf, void *payload);
+using HandleCommandOutputFn = void (*)(void *commands, const void *origin, const void *output);
+using PacketSendToServerFn = void (*)(void *packetSender, void *packet);
+using GetPrimaryLocalPlayerFn = void *(*)(const void *level);
 
 }  // namespace bematica::game

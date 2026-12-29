@@ -47,7 +47,7 @@ PY
 
 sed "s|@BLOCK_MAP@|$PWD/data/java_to_bedrock.tsv.gz|" src/block_map_data.S.in > "$OUT/block_map_data.S"
 SRC=(src/materials_panel.cpp src/skin.cpp src/skin_core.cpp src/icons.cpp src/image.cpp src/zipfile.cpp src/atlas.cpp
-     src/texresolve.cpp src/nbt.cpp src/mcstructure.cpp src/library.cpp src/mesh.cpp src/gzip.cpp src/blockmap.cpp
+     src/texresolve.cpp src/nbt.cpp src/mcstructure.cpp src/library.cpp src/entity_model.cpp src/mesh.cpp src/gzip.cpp src/blockmap.cpp
      src/litematic.cpp "$OUT/block_map_data.S")
 "$CXX" -std=c++20 -O1 -g -w -Isrc -Itools/host-stubs -Ivendor/preloader-android/include \
   -I"$DEPS/nlohmann_json-src/include" -I"$LUNA/include" -isystem "$LUNA/plutovg/source" -isystem "$LUNA/plutovg/include" \

@@ -21,6 +21,7 @@ enum class Cell : uint8_t {
   WrongType,   // a different block
   WrongState,  // the right block with other states (stairs facing the wrong way)
   Extra,       // structure wants air, world has a block
+  NeedsWater,  // the right block, but the water sharing its cell is not there yet (counts as missing)
 };
 
 struct Counts {

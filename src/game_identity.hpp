@@ -96,39 +96,26 @@ struct SigTarget {
   uintptr_t tailOffset = 16;
 };
 
-// Resolves `targets` in one pass; for any miss whose prologue another mod may have hooked, retries once using its
-// prologue-free tail and subtracts `tailOffset`. `resolve` maps a batch of signatures to addresses (0 = not found).
+// Resolves each target via `resolve(sig)` (0 = not found); for any miss whose prologue another mod may have hooked,
+// retries once using its prologue-free tail and subtracts `tailOffset`.
 template <class ResolveFn>
 inline std::unordered_map<std::string, uintptr_t> resolveWithPrologueFallback(
     const std::vector<SigTarget> &targets, ResolveFn &&resolve, std::vector<std::string> *fellBack = nullptr) {
-  std::vector<std::string> primary;
-  primary.reserve(targets.size());
-  for (const auto &t : targets) primary.emplace_back(t.sig);
-  auto found = resolve(primary);
-
-  struct RetryEntry {
-    const SigTarget *target;
-    std::string tailSig;
-  };
-  std::vector<RetryEntry> retries;
-  std::vector<std::string> tailSigs;
+  std::unordered_map<std::string, uintptr_t> found;
+  found.reserve(targets.size());
   for (const auto &t : targets) {
-    if (const auto it = found.find(t.sig); it != found.end() && it->second) continue;
-    if (t.tail && t.tail[0] == '\0') continue;
-    std::string tail = t.tail ? std::string(t.tail) : signatureTail(t.sig, t.tailOffset);
-    if (tail.empty()) continue;
-    tailSigs.push_back(tail);
-    retries.push_back({&t, std::move(tail)});
-  }
-  if (!tailSigs.empty()) {
-    const auto tailFound = resolve(tailSigs);
-    for (const auto &r : retries) {
-      const auto it = tailFound.find(r.tailSig);
-      if (it != tailFound.end() && it->second > r.target->tailOffset) {
-        found[r.target->sig] = it->second - r.target->tailOffset;
-        if (fellBack) fellBack->emplace_back(r.target->name);
+    uintptr_t addr = resolve(std::string_view{t.sig});
+    if (!addr && (!t.tail || t.tail[0] != '\0')) {
+      const std::string tail = t.tail ? std::string(t.tail) : signatureTail(t.sig, t.tailOffset);
+      if (!tail.empty()) {
+        const uintptr_t tailAddr = resolve(std::string_view{tail});
+        if (tailAddr > t.tailOffset) {
+          addr = tailAddr - t.tailOffset;
+          if (fellBack) fellBack->emplace_back(t.name);
+        }
       }
     }
+    found[t.sig] = addr;
   }
   return found;
 }

@@ -1,6 +1,9 @@
 #include "mcstructure.hpp"
 
+#include "block_entity.hpp"
+
 #include <algorithm>
+#include <charconv>
 #include <new>
 
 namespace bematica {
@@ -45,9 +48,12 @@ bool loadMcstructure(std::span<const uint8_t> data, Structure &out, std::string 
     if (!structure) return fail(error, "missing structure");
 
     // Entity-only structures (e.g. a saved XP orb) have no palette at all.
-    const nbt::Tag *palette = nullptr;
+    const nbt::Tag *palette = nullptr, *positions = nullptr;
     if (const auto *p = structure->get("palette", nbt::Type::Compound))
-      if (const auto *def = p->get("default", nbt::Type::Compound)) palette = def->get("block_palette", nbt::Type::List);
+      if (const auto *def = p->get("default", nbt::Type::Compound)) {
+        palette = def->get("block_palette", nbt::Type::List);
+        positions = def->get("block_position_data", nbt::Type::Compound);
+      }
     if (palette && !palette->items.empty() && palette->listType != nbt::Type::Compound) return fail(error, "bad block_palette");
     static const std::vector<nbt::Tag> kNoEntries;
     for (const auto &entry : palette ? palette->items : kNoEntries) {
@@ -78,6 +84,17 @@ bool loadMcstructure(std::span<const uint8_t> data, Structure &out, std::string 
         if (v < -1 || v >= paletteSize) return fail(error, "block index outside palette");
         dst.push_back(static_cast<int32_t>(v));
       }
+    }
+    for (size_t k = 0; positions && k < positions->keys.size(); ++k) {
+      const auto &key = positions->keys[k];
+      size_t at = 0;
+      const auto end = key.data() + key.size();
+      const auto parsed = std::from_chars(key.data(), end, at);
+      if (parsed.ec != std::errc{} || parsed.ptr != end || at >= volume) continue;
+      const int32_t p = out.layers[0][at];
+      if (p < 0 || entityKind(out.palette[p].name) == EntityKind::None) continue;
+      if (const auto *actor = positions->items[k].get("block_entity_data", nbt::Type::Compound))
+        out.blockEntities.emplace(at, *actor);
     }
     return true;
   } catch (const std::bad_alloc &) {
@@ -138,6 +155,12 @@ std::vector<uint8_t> saveMcstructure(const Structure &s) {
     w.payload(entry);
   }
   field(Type::Compound, "block_position_data");
+  for (const auto &[at, actor] : s.blockEntities) {
+    field(Type::Compound, std::to_string(at).c_str());
+    field(Type::Compound, "block_entity_data");
+    w.payload(actor);
+    w.put<uint8_t>(0);
+  }
   w.put<uint8_t>(0);
   w.put<uint8_t>(0);  // end of default
   w.put<uint8_t>(0);  // end of palette

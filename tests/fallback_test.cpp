@@ -123,8 +123,11 @@ int main() {
     const auto hasArm = [&](const std::unordered_set<uint64_t> &placed) {
       const auto m = buildMesh(p, {}, {}, 1000, &placed);
       const auto arm = [](auto &c) { return c.palette == 1; };
-      return std::any_of(m.blocks.begin(), m.blocks.end(), arm) || std::any_of(m.parts.begin(), m.parts.end(), arm);
+      assert(std::none_of(m.blocks.begin(), m.blocks.end(), arm) && std::none_of(m.parts.begin(), m.parts.end(), arm));
+      assert(m.quads.size() == (placed.empty() ? 6u : 0u));
+      return m.extensionArms.contains(packWorld(0, 0, 0));
     };
+    assert(std::string_view(kExtensionArmLabel) == "Extension arm");
     assert(hasArm({}) && !hasArm({packWorld(0, 1, 0)}));
     assert(expectedAt(p, {}, {}, {0, 0, 0}) == -1 && expectedAt(p, {}, {}, {0, 1, 0}) == 0);
     assert(countMaterials(p).size() == 1);
@@ -148,5 +151,24 @@ int main() {
   assert(whole.quads.size() == 160 * 64 * 14 / 2 * 6 && !whole.truncated);
   assert(std::any_of(whole.blocks.begin(), whole.blocks.end(), [](auto &b) { return b.x == 159; }));
   assert(buildMesh(big, {}, {}, 200000, nullptr, nullptr, false).truncated);
+  // Water sharing a cell with a button (layer 1) survives loading, is drawn in that cell and is wanted there.
+  {
+    Structure w;
+    w.size = {1, 1, 1};
+    w.palette = {block("stone_button"), block("water")};
+    w.layers[0] = {0};
+    w.layers[1] = {1};
+    Structure loaded;
+    std::string error;
+    assert(loadMcstructure(saveMcstructure(w), loaded, error) && loaded.layers[1][0] == 1);
+    assert(waterAt(loaded, {}, {}, makeSliceFilter(loaded, {}), {0, 0, 0}) == 1 && expectedAt(loaded, {}, {}, {0, 0, 0}) == 0);
+    const auto both = buildMesh(loaded, {}, {}, 100);
+    assert(both.quads.size() == 12 && both.parts.size() == 1 && both.parts[0].quadStart == 6);
+    const std::unordered_set<uint64_t> built{packWorld(0, 0, 0)};
+    assert(buildMesh(loaded, {}, {}, 100, &built).quads.empty());
+    assert(buildMesh(loaded, {}, {}, 100, &built, nullptr, true, &built).quads.size() == 6);
+  }
+  assert(tintWater(0x80FFFFFFu) == 0x80F5AF44u && tintWater(0xFFF5AF44u) == 0xFFF5AF44u);
+  assert(withAlpha(0xFF112233u, 0.1f) == 0x1A112233u && withAlpha(0x00112233u, 1.0f) == 0xFF112233u);
   std::puts("fallback_test: all passed");
 }

@@ -18,7 +18,9 @@ class Logger;
 namespace bematica::textured {
 
 // Resolves the extra game functions. Called from the hologram's install thread.
-void install(pl::log::Logger &log);
+using Vertex = void (*)(void *, float, float, float);
+using Color = void (*)(void *, float, float, float, float);
+void install(pl::log::Logger &log, Vertex vertex, Color color);
 void uninstall();
 void setEnabled(bool on);
 
@@ -56,6 +58,6 @@ struct EmptyModels {
 // Draws the blocks near the camera relative to it. `levelRenderer` holds the block atlas and the ClientInstance.
 // Returns false when it could not draw (pieces missing, texture not found), so the caller can fall back to boxes.
 bool draw(void *screenContext, void *tess, const char *levelRenderer, const char *lrp, const HologramMesh &mesh,
-          const Structure &s, const View &view, const Vec3f &cam, NativeCoverage &coverage);
+          const Structure &s, const View &view, const Vec3f &cam, NativeCoverage &coverage, float alpha);
 
 }  // namespace bematica::textured

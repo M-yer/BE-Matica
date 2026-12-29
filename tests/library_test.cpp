@@ -175,6 +175,49 @@ int main() {
     assert(msAll < 200);
   }
 
+  // File management: only real structure files inside the roots.
+  {
+    const fs::path mroot = root / "manage", out = root / "outside";
+    touch(mroot / "own" / "a.mcstructure");
+    touch(mroot / "own" / "sub" / "b.litematic");
+    touch(mroot / "own" / "taken.mcstructure");
+    touch(mroot / "own" / "notes.txt");
+    touch(out / "secret.mcstructure");
+    std::error_code ec;
+    fs::create_directory_symlink(out, mroot / "own" / "link");
+    fs::create_symlink(out / "secret.mcstructure", mroot / "own" / "ln.mcstructure");
+    const std::vector<fs::path> roots{mroot / "own"};
+    fs::path got;
+    std::string err;
+    assert(bematica::checkStructurePath(mroot / "own" / "a.mcstructure", roots, got, err));
+    assert(!bematica::checkStructurePath(mroot / "own" / "sub" / ".." / ".." / "own" / "a.mcstructure", roots, got, err));
+    assert(!bematica::checkStructurePath(out / "secret.mcstructure", roots, got, err));            // absolute, outside
+    assert(!bematica::checkStructurePath(mroot / "own" / "link" / "secret.mcstructure", roots, got, err));  // symlinked folder
+    assert(!bematica::checkStructurePath(mroot / "own" / "ln.mcstructure", roots, got, err));      // symlinked file
+    assert(!bematica::checkStructurePath(mroot / "own" / "notes.txt", roots, got, err));           // not a structure
+    assert(!bematica::checkStructurePath(mroot / "own", roots, got, err));                         // the root itself
+    assert(!bematica::checkStructurePath(mroot / "own" / "missing.mcstructure", roots, got, err));
+    assert(!bematica::checkStructurePath(mroot / "own" / "a.mcstructure", {}, got, err));
+
+    const auto a = mroot / "own" / "a.mcstructure";
+    for (const char *bad : {"", "../x", "x/y", "x\\y", "/abs", "..", ".hidden", "a..b", ".mcstructure"})
+      assert(!bematica::renameStructure(a, bad, roots, got, err));
+    assert(!bematica::renameStructure(a, "taken", roots, got, err) && fs::exists(a));       // never overwrites
+    assert(!bematica::renameStructure(a, "taken.mcstructure", roots, got, err));
+    assert(!bematica::renameStructure(out / "secret.mcstructure", "x", roots, got, err) && fs::exists(out / "secret.mcstructure"));
+    assert(bematica::renameStructure(a, "house", roots, got, err));                        // extension kept
+    assert(got == mroot / "own" / "house.mcstructure" && fs::exists(got) && !fs::exists(a));
+    assert(bematica::renameStructure(mroot / "own" / "sub" / "b.litematic", "c.litematic", roots, got, err));
+    assert(got == mroot / "own" / "sub" / "c.litematic");                                  // stays in its folder
+
+    assert(!bematica::deleteStructure(out / "secret.mcstructure", roots, err) && fs::exists(out / "secret.mcstructure"));
+    assert(!bematica::deleteStructure(mroot / "own" / "ln.mcstructure", roots, err) && fs::exists(out / "secret.mcstructure"));
+    assert(!bematica::deleteStructure(mroot / "own" / "notes.txt", roots, err) && fs::exists(mroot / "own" / "notes.txt"));
+    assert(bematica::deleteStructure(mroot / "own" / "house.mcstructure", roots, err));
+    assert(!fs::exists(mroot / "own" / "house.mcstructure"));
+    assert(!bematica::deleteStructure(mroot / "own" / "house.mcstructure", roots, err));   // already gone
+  }
+
   fs::remove_all(root);
   std::puts("Library tests passed");
 }

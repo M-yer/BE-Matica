@@ -34,6 +34,8 @@ public:
   explicit TextureResolver(const TextureAtlas &atlas, bool preferCarried = false)
       : atlas_(atlas), preferCarried_(preferCarried) {}
 
+  const TextureAtlas &atlas() const { return atlas_; }
+
   // Texture of face `face` (a world face) of a block that the structure holds as `block`, shown with the hologram
   // rotated / mirrored: the block's direction states are transformed first (orient.hpp), as a placed block would be.
   // False when the block or its texture is unknown; the caller then keeps the plain tint.

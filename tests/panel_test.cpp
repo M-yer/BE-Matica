@@ -18,6 +18,7 @@
 #include "materials_panel.hpp"
 #undef private
 
+#include "i18n.hpp"
 #include "icons.hpp"
 #include "skin.hpp"
 
@@ -148,13 +149,39 @@ int main() {
 
   // Every Move tab control must consume the tap and fire the right key.
   for (const char *key : {"forward", "back", "left", "right", "move", "up", "down", "rotate", "mirror",
-                          "layer_down", "layer_up", "layers", "hologram", "easyplace", "lock"}) {
+                          "layer_down", "layer_up", "layers", "slice_by", "hologram", "easyplace", "lock"}) {
     events.clear();
     const auto *c = findControl(panel, key);
     CHECK(c != nullptr);
     if (!c) continue;
     CHECK(tap(c->x + c->w / 2, c->y + c->h / 2));
     CHECK(events.size() == 1 && events[0].first == key);
+  }
+
+  // Extended slice modes (X, Z, Material) and ranges (Single, UpTo, From, All) cycle properly on the Move tab.
+  {
+    panel.setSlice(bematica::View::SliceBy::X, bematica::View::Layers::UpTo, 1, 8);
+    events.clear();
+    const auto *by = findControl(panel, "slice_by");
+    CHECK(by != nullptr && by->value == "z");
+    if (by) CHECK(tap(by->x + by->w / 2, by->y + by->h / 2));
+    CHECK(events.size() == 1 && events[0].first == "slice_by" && events[0].second == "z");
+
+    const auto *rangeBtn = findControl(panel, "layers", "from");
+    CHECK(rangeBtn != nullptr);
+    if (rangeBtn) {
+      events.clear();
+      CHECK(tap(rangeBtn->x + rangeBtn->w / 2, rangeBtn->y + rangeBtn->h / 2));
+      CHECK(events.size() == 1 && events[0].first == "layers" && events[0].second == "from");
+    }
+
+    panel.setSlice(bematica::View::SliceBy::Material, bematica::View::Layers::From, 0, 5,
+                   "waxed_weathered_cut_copper_stairs");
+    const auto *byMat = findControl(panel, "slice_by");
+    CHECK(byMat != nullptr && byMat->value == "y");
+    const auto *allRange = findControl(panel, "layers", "all");
+    CHECK(allRange != nullptr);
+    panel.setLayer(2, 12, true);  // restore for remaining checks
   }
 
   // Move tab body button with small thumb jitter (~18 px) must still activate (not silently cancelled as drag).
@@ -280,6 +307,125 @@ int main() {
         }
       }
     }
+  }
+
+  // HUD layout: move, persist, lock, scale (panel and badge independently), and localized rendering.
+  {
+    float px = -1.0f, py = -1.0f;
+    CHECK(bematica::parseHudPos("0.2500,0.5000", px, py) && std::fabs(px - 0.25f) < 0.001f && std::fabs(py - 0.50f) < 0.001f);
+    CHECK(bematica::formatHudPos(0.25f, 0.5f) == "0.2500,0.5000");
+    CHECK(!bematica::parseHudPos("", px, py));
+    CHECK(!bematica::parseHudPos("-0.1,0.5", px, py));
+    CHECK(!bematica::parseHudPos("abc,0.5", px, py));
+    CHECK(bematica::formatHudPos(-1.0f, 0.5f).empty());
+
+    gSurface = {2400, 1080};
+    gSkinAvail = true;
+    gOreUi = true;
+    panel.tab_ = bematica::MaterialsPanel::Tab::Move;
+    panel.setHudLayout({});
+    const float baseW = panel.w_;
+    const float baseBs = panel.bs_;
+
+    // Independent scaling: panel shrinks without changing badge, badge grows without changing panel.
+    bematica::HudLayout scaled;
+    scaled.panelScalePct = 70;
+    scaled.badgeScalePct = 100;
+    panel.setHudLayout(scaled);
+    CHECK(panel.w_ < baseW * 0.85f);
+    CHECK(std::fabs(panel.bs_ - baseBs) <= 1.0f);
+
+    scaled.panelScalePct = 100;
+    scaled.badgeScalePct = 140;
+    panel.setHudLayout(scaled);
+    CHECK(std::fabs(panel.w_ - baseW) <= 1.0f);
+    CHECK(panel.bs_ > baseBs * 1.25f);
+
+    // Out-of-range scales are clamped to [50, 150].
+    scaled.panelScalePct = 10;
+    scaled.badgeScalePct = 400;
+    panel.setHudLayout(scaled);
+    CHECK(panel.hudLayout().panelScalePct == bematica::kHudScaleMin);
+    CHECK(panel.hudLayout().badgeScalePct == bematica::kHudScaleMax);
+
+    // Dragging panel header when unlocked moves panel and emits hud_panel_pos on release.
+    panel.setHudLayout({});
+    const float startPx = panel.x_, startPy = panel.y_;
+    const float hx = panel.x_ + panel.headerH_ * 0.5f, hy = panel.y_ + panel.headerH_ * 0.5f;
+    events.clear();
+    CHECK(gTouch({0, 0, hx, hy}));
+    CHECK(gTouch({2, 0, hx + 200.0f, hy + 120.0f}));
+    CHECK(gTouch({1, 0, hx + 200.0f, hy + 120.0f}));
+    CHECK(panel.x_ > startPx + 100.0f && panel.y_ > startPy + 60.0f);
+    CHECK(events.size() == 1 && events[0].first == "hud_panel_pos");
+    float savedPx = -1.0f, savedPy = -1.0f;
+    CHECK(bematica::parseHudPos(events[0].second, savedPx, savedPy));
+
+    // Dragging floating badge when unlocked moves badge and emits hud_badge_pos on release.
+    const float startBx = panel.bx_, startBy = panel.by_;
+    const float bCx = panel.bx_ + panel.bs_ * 0.5f, bCy = panel.by_ + panel.bs_ * 0.5f;
+    events.clear();
+    CHECK(gTouch({0, 0, bCx, bCy}));
+    CHECK(gTouch({2, 0, bCx + 180.0f, bCy + 160.0f}));
+    CHECK(gTouch({1, 0, bCx + 180.0f, bCy + 160.0f}));
+    CHECK(panel.bx_ > startBx + 100.0f && panel.by_ > startBy + 80.0f);
+    CHECK(events.size() == 1 && events[0].first == "hud_badge_pos");
+    float savedBx = -1.0f, savedBy = -1.0f;
+    CHECK(bematica::parseHudPos(events[0].second, savedBx, savedBy));
+
+    // Restoring normalized positions across screen sizes keeps panel & badge clamped on screen.
+    gSurface = {1280, 720};
+    bematica::HudLayout restored;
+    restored.panelX = savedPx;
+    restored.panelY = savedPy;
+    restored.badgeX = savedBx;
+    restored.badgeY = savedBy;
+    panel.setHudLayout(restored);
+    CHECK(panel.x_ >= 0.0f && panel.x_ + panel.w_ <= 1280.5f);
+    CHECK(panel.y_ >= 0.0f && panel.y_ + panel.headerH_ <= 720.5f);
+    CHECK(panel.bx_ >= 0.0f && panel.bx_ + panel.bs_ <= 1280.5f);
+    CHECK(panel.by_ >= 0.0f && panel.by_ + panel.bs_ <= 720.5f);
+
+    // Locking HUD blocks dragging both panel header and badge, while badge tap still toggles open_.
+    gSurface = {2400, 1080};
+    restored.locked = true;
+    panel.setHudLayout(restored);
+    const float lockPx = panel.x_, lockPy = panel.y_, lockBx = panel.bx_, lockBy = panel.by_;
+    events.clear();
+    CHECK(gTouch({0, 0, lockPx + 20.0f, lockPy + panel.headerH_ * 0.5f}));
+    CHECK(gTouch({2, 0, lockPx + 260.0f, lockPy + 200.0f}));
+    CHECK(gTouch({1, 0, lockPx + 260.0f, lockPy + 200.0f}));
+    CHECK(std::fabs(panel.x_ - lockPx) < 0.5f && std::fabs(panel.y_ - lockPy) < 0.5f);
+    CHECK(events.empty());
+
+    CHECK(gTouch({0, 0, lockBx + panel.bs_ * 0.5f, lockBy + panel.bs_ * 0.5f}));
+    CHECK(gTouch({2, 0, lockBx + 260.0f, lockBy + 200.0f}));
+    CHECK(gTouch({1, 0, lockBx + 260.0f, lockBy + 200.0f}));
+    CHECK(std::fabs(panel.bx_ - lockBx) < 0.5f && std::fabs(panel.by_ - lockBy) < 0.5f);
+    CHECK(panel.open_);  // dragging far off a locked badge neither moves it nor accidentally toggles the panel
+    CHECK(tap(lockBx + panel.bs_ * 0.5f, lockBy + panel.bs_ * 0.5f));
+    CHECK(!panel.open_);  // direct badge tap still toggles panel while HUD is locked
+    CHECK(tap(lockBx + panel.bs_ * 0.5f, lockBy + panel.bs_ * 0.5f));
+    CHECK(panel.open_);
+
+    // Localized rendering: Chinese verifier progress line still displays "built / total" and translated labels.
+    bematica::i18n::setLang(bematica::i18n::Lang::Chinese);
+    panel.setHudLayout({});
+    panel.setVerify({.missing = 22, .correct = 12, .wrongType = 1, .wrongState = 2, .extra = 3}, 40);
+    panel.tab_ = bematica::MaterialsPanel::Tab::Move;
+    panel.restyle();
+    bool sawChineseRotate = false, sawProgressRatio = false;
+    {
+      std::lock_guard lock(gMu);
+      for (const auto &cmd : gCmds) {
+        if (cmd.type != mm::DrawCommandType::Text) continue;
+        if (cmd.text.find("旋转") != std::string::npos) sawChineseRotate = true;
+        if (cmd.text == "12 / 40") sawProgressRatio = true;
+      }
+    }
+    CHECK(sawChineseRotate);
+    CHECK(sawProgressRatio);
+    bematica::i18n::setLang(bematica::i18n::Lang::English);
   }
 
   if (failures) std::_Exit(1);
